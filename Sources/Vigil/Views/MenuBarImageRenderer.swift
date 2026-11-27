@@ -42,10 +42,12 @@ public enum MenuBarImageRenderer {
             tagWidth = width(["1", "2"], tagFont)
             separatorWidth = width([" · "], textFont)
             plainAccountWidth = [
-                .codex: width(["codex", "codex2"], textFont),
-                .claude: width(["claude"], textFont),
+                .codex: width([AccountRef.codex.defaultName, AccountRef.codex2.defaultName], textFont),
+                .claude: width([AccountRef.claude.defaultName], textFont),
+                .antigravity: width([AccountRef.antigravity.defaultName], textFont),
+                .devin: width([AccountRef.devin.defaultName], textFont),
             ]
-            claude2AccountWidth = width(["claude", "claude2"], textFont)
+            claude2AccountWidth = width([AccountRef.claude.defaultName, AccountRef.claude2.defaultName], textFont)
         }
     }
 
@@ -63,8 +65,17 @@ public enum MenuBarImageRenderer {
             markSize + (hasBadge(slot) ? (marker == .badge ? max(0, badgeWidth(slot) - 4) : 1 + badgeWidth(slot)) : 0)
         case .plainText:
             (slot.identity == .provider(slot.provider)) ? measure(slot.accountText, metrics.textFont)
-                : slot.accountText == AccountRef.claude2.rawValue ? metrics.claude2AccountWidth
-                : metrics.plainAccountWidth[slot.provider] ?? 0
+                : slot.accountText == AccountRef.claude2.defaultName ? metrics.claude2AccountWidth
+                : plainWidth(slot.provider)
+        }
+    }
+
+    private static func plainWidth(_ provider: MenuBarProvider) -> CGFloat {
+        switch provider {
+        case .codex: metrics.plainAccountWidth[.codex]!
+        case .claude: metrics.plainAccountWidth[.claude]!
+        case .antigravity: metrics.plainAccountWidth[.antigravity]!
+        case .devin: metrics.plainAccountWidth[.devin]!
         }
     }
 

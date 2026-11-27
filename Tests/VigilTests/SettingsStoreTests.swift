@@ -390,6 +390,32 @@ struct SettingsStoreTests {
         #expect(settings.menuBarLimits.keys.contains(weekly) && !settings.menuBarLimits.keys.contains(fiveHour))
     }
 
+    @Test("Enabling Devin with no saved Devin limit adds devin:weekly and preserves saved limits")
+    func devinAutoTick() {
+        let storage = MemoryStorage.upgraded()
+        let (threads, codex, claude) = stores()
+        defer { threads.stop() }
+        let devin = DevinUsageStore(read: { _ in .notSetUp })
+        defer { devin.stop() }
+        let settings = SettingsStore(storage: storage, threadStore: threads, codexStore: codex, claudeStore: claude, devinStore: devin)
+        #expect(!settings.devinEnabled && settings.menuBarLimits == MenuBarLimit.defaultSelection)
+        settings.devinEnabled = true
+        let weekly = MenuBarLimit(.devin, .window(.weekly))
+        #expect(settings.menuBarLimits == MenuBarLimit.defaultSelection.merging([weekly: nil]) { a, _ in a })
+        #expect((storage.values[SettingsStore.Key.menuBarLimits] as? [String: String])?["devin:weekly"] == "default")
+        #expect(devin.isEnabled && storage.values[SettingsStore.Key.devinEnabled] as? Bool == true)
+        settings.devinEnabled = false
+        #expect(settings.menuBarLimits.keys.contains(weekly) && !devin.isEnabled)
+
+        // A saved Devin limit, even Highest used, is kept as it is.
+        settings.toggle(weekly)
+        let highest = MenuBarLimit(.devin, .highest)
+        settings.toggle(highest)
+        settings.devinEnabled = true
+        #expect(settings.menuBarLimits.keys.filter { $0.account == .devin } == [highest])
+        #expect(MenuBarLimit.defaultSelection.keys.allSatisfy(settings.menuBarLimits.keys.contains))
+    }
+
     @Test("Account badges: absent is Default, invalid entries fall back, Default removes the key")
     func accountBadges() {
         let storage = MemoryStorage()
@@ -478,9 +504,9 @@ struct SettingsStoreTests {
     // E5's removed AppKit settings-menu path is retired, not verified by this store test.
     @Test("Poll setting persists and reloads 10 s in a disposable defaults domain")
     func pollSettingPersistence() throws {
-        let suite = "com.leon.vigil.test.\(UUID().uuidString)"
+        let suite = DisposableDefaults.suite("test")
         let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { DisposableDefaults.remove(suite) }
         defaults.set(5.0, forKey: SettingsStore.Key.pollInterval)
         defaults.set(10, forKey: SettingsStore.Key.batteryThreshold)
         defaults.set("preserve", forKey: "unrelated")
@@ -531,13 +557,49 @@ struct SettingsStoreTests {
         let settings = SettingsStore(storage: storage, threadStore: threads, codexStore: codex, claudeStore: claude)
         let menu = PanelMenus.statusItem(store: threads, settings: settings, canRefresh: true, refreshDisabledReason: nil,
                                          refresh: {}, openSettings: {}, custom: {}, quit: {})
-        #expect(menu[0].children.prefix(7).map { $0.title ?? "—" }
-            == ["Automatic", "Until I dismiss", "For 15 min", "For 30 min", "For 60 min", "For 120 min", "Custom…"])
+        #expect(menu[0].children.prefix(5).map { $0.title ?? "—" }
+            == ["Automatic", "Until I dismiss", "For 30 min", "For 60 min", "Custom…"])
         settings.pollInterval = 5
         settings.batteryThreshold = 10
         #expect(storage.values["timedHoldPresets"] as? [Int] == [120, 15, 15, 1])
         #expect(storage.values["claudeModelLimits"] as? String == "hidden")
         #expect(storage.values["unrelated"] as? String == "preserve")
+    }
+
+    @Test("Keep-awake menu presets: defaults, saved order, add, remove and the cap")
+    func holdPresets() {
+        let storage = MemoryStorage.upgraded()
+        let (threads, codex, claude) = stores()
+        defer { threads.stop() }
+        func make() -> SettingsStore { SettingsStore(storage: storage, threadStore: threads, codexStore: codex, claudeStore: claude) }
+        var settings = make()
+        #expect(settings.holdPresets == [.timed(1_800), .timed(3_600)])
+        #expect(storage.values["holdPresets"] == nil)
+
+        settings.add(holdPreset: .untilClock(hour: 10, minute: 30))
+        settings.add(holdPreset: .timed(900))
+        settings.add(holdPreset: .timed(900))
+        settings.add(holdPreset: .untilDismissed)
+        settings.add(holdPreset: .untilClock(hour: 7, minute: 0))
+        #expect(storage.values["holdPresets"] as? [String] == ["15", "30", "60", "7:00", "10:30"])
+        let menu = PanelMenus.statusItem(store: threads, settings: settings, canRefresh: true, refreshDisabledReason: nil,
+                                         refresh: {}, openSettings: {}, custom: {}, quit: {})
+        #expect(menu[0].children.prefix(8).map { $0.title ?? "—" }
+            == ["Automatic", "Until I dismiss", "For 15 min", "For 30 min", "For 60 min",
+                RightNowHold.untilClock(hour: 7, minute: 0).label, RightNowHold.untilClock(hour: 10, minute: 30).label, "Custom…"])
+
+        settings.remove(holdPreset: .timed(1_800))
+        settings = make()
+        #expect(settings.holdPresets == [.timed(900), .timed(3_600), .untilClock(hour: 7, minute: 0), .untilClock(hour: 10, minute: 30)])
+        for minutes in 1...10 { settings.add(holdPreset: .timed(TimeInterval(minutes) * 60)) }
+        #expect(settings.holdPresets.count == SettingsStore.maxHoldPresets)
+        #expect(!settings.canAdd(holdPreset: .timed(7_200)))
+
+        // Saved junk is dropped, duplicates collapse, and an emptied list stays empty.
+        storage.values["holdPresets"] = ["120", "soon", 5, "25:00", "120", "8:15"]
+        #expect(make().holdPresets == [.timed(7_200), .untilClock(hour: 8, minute: 15)])
+        storage.values["holdPresets"] = [String]()
+        #expect(make().holdPresets.isEmpty)
     }
 
     @Test("A saved hidden or full-bars model setting still shows bars; the key stays")
@@ -562,7 +624,7 @@ struct SettingsStoreTests {
         var clock = start
         var customs = 0
         func menu() -> [MenuNode] { PanelMenus.rightNow(store: threads,
-            presets: [15, 30, 60, 120], custom: { customs += 1 }, now: { clock }) }
+            presets: [15, 30, 60, 120].map { .timed($0 * 60) }, custom: { customs += 1 }, now: { clock }) }
 
         #expect(menu().map { $0.title ?? "—" }
             == ["Automatic", "Until I dismiss", "For 15 min", "For 30 min", "For 60 min", "For 120 min", "Custom…", "—", "Your keep-awake keeps going on low battery"])
@@ -623,7 +685,7 @@ struct SettingsStoreTests {
         #expect(settings.nicknames[.codex] == nil && storage.values["accountNicknames"] == nil)
     }
 
-    @Test("Nicknames persist per account, and Reset restores the raw id and removes the key")
+    @Test("Nicknames persist per account, and Reset restores the default name and removes the key")
     func nicknamesPersistAndReset() {
         let storage = MemoryStorage.upgraded()
         let key = SettingsStore.Key.accountNicknames
@@ -632,23 +694,23 @@ struct SettingsStoreTests {
             defer { threads.stop() }
             let settings = SettingsStore(storage: storage, threadStore: threads, codexStore: codex, claudeStore: claude)
             #expect(settings.nicknames.isEmpty)
-            #expect(AccountRef.allCases.map(settings.label) == ["codex", "codex2", "claude", "claude2"])
+            #expect(AccountRef.allCases.map(settings.label) == ["Codex", "Codex 2", "Claude", "Claude 2", "Antigravity", "Devin"])
             settings.setNickname("  Personal ", for: .codex)
             settings.setNickname("Work", for: .codex2)
             #expect(storage.values[key] as? [String: String] == ["codex": "Personal", "codex2": "Work"])
             #expect(settings.label(for: .codex) == "Codex · Personal")
             #expect(settings.label(for: .codex2) == "Codex · Work")
-            #expect(settings.label(for: .claude) == "claude")
+            #expect(settings.label(for: .claude) == "Claude")
         }
         let (threads, codex, claude) = stores()
         defer { threads.stop() }
         let reloaded = SettingsStore(storage: storage, threadStore: threads, codexStore: codex, claudeStore: claude)
         #expect(reloaded.nicknames == [.codex: "Personal", .codex2: "Work"])
         reloaded.setNickname(" \n", for: .codex)
-        #expect(reloaded.label(for: .codex) == "codex")
+        #expect(reloaded.label(for: .codex) == "Codex")
         #expect(storage.values[key] as? [String: String] == ["codex2": "Work"])
         reloaded.resetNickname(for: .codex2)
-        #expect(reloaded.label(for: .codex2) == "codex2")
+        #expect(reloaded.label(for: .codex2) == "Codex 2")
         #expect(storage.values[key] == nil)
         #expect(storage.values.keys.contains(key) == false)
     }
@@ -1109,6 +1171,33 @@ extension SettingsStoreTests {
             #expect(!settings.sleepWhenAgentsFinish && !threads.afterWorkSleepEnabled)
         }
     }
+
+    @Test("Hold-end sleep (PS1a) defaults off, round-trips and reaches the thread store")
+    func holdEndSleepSetting() {
+        let storage = MemoryStorage.upgraded()
+        do {
+            let (threads, codex, claude) = stores()
+            defer { threads.stop() }
+            let settings = SettingsStore(storage: storage, threadStore: threads, codexStore: codex, claudeStore: claude)
+            #expect(!settings.sleepWhenHoldEnds && !threads.holdEndSleepEnabled)
+            #expect(storage.values["sleepWhenHoldEnds"] == nil)
+            settings.sleepWhenHoldEnds = true
+            #expect(storage.values["sleepWhenHoldEnds"] as? Bool == true && threads.holdEndSleepEnabled)
+        }
+        do {
+            let (threads, codex, claude) = stores()
+            defer { threads.stop() }
+            let settings = SettingsStore(storage: storage, threadStore: threads, codexStore: codex, claudeStore: claude)
+            #expect(settings.sleepWhenHoldEnds && threads.holdEndSleepEnabled)
+        }
+        do {
+            let (threads, codex, claude) = stores()
+            defer { threads.stop() }
+            storage.values["sleepWhenHoldEnds"] = "yes"
+            let settings = SettingsStore(storage: storage, threadStore: threads, codexStore: codex, claudeStore: claude)
+            #expect(!settings.sleepWhenHoldEnds && !threads.holdEndSleepEnabled)
+        }
+    }
 }
 
 extension SettingsStoreTests {
@@ -1213,9 +1302,9 @@ extension SettingsStoreTests {
 
     @Test("Legacy values survive reconstruction in a disposable defaults suite")
     func ui3DefaultsSuite() throws {
-        let suite = "com.leon.vigil.test.\(UUID().uuidString)"
+        let suite = DisposableDefaults.suite("test")
         let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { DisposableDefaults.remove(suite) }
         defaults.set("statusOnly", forKey: "menuBarMode")
         defaults.set(["tightestClaude"], forKey: "menuBarUsageItems")
         defaults.set("overall", forKey: "menuBarTightestScope")
@@ -1317,14 +1406,14 @@ extension SettingsStoreTests {
             let (threads, codex, claude) = stores()
             defer { threads.stop(); codex.stop(); claude.stop() }
             let settings = SettingsStore(storage: storage, threadStore: threads, codexStore: codex, claudeStore: claude)
-            #expect(AccountRef.allCases.map(settings.isEnabled) == expected)
+            #expect(AccountRef.allCases.map(settings.isEnabled) == expected + [false, false])
             // The setup marker is classified on every first load; it isn't an account default.
             #expect(Set(storage.writes) == writes.union(["setupVersion"]))
             #expect(settings.menuBarLimits == MenuBarLimit.defaultSelection)
             if !writes.isEmpty { #expect(storage.writes.filter { $0 != "setupVersion" }.last == "accountDefaultsVersion") }
             storage.writes = []
             let reloaded = SettingsStore(storage: storage, threadStore: threads, codexStore: codex, claudeStore: claude)
-            #expect(AccountRef.allCases.map(reloaded.isEnabled) == expected)
+            #expect(AccountRef.allCases.map(reloaded.isEnabled) == expected + [false, false])
             #expect(storage.writes.isEmpty)
         }
     }
@@ -1378,7 +1467,7 @@ extension SettingsStoreTests {
         let (threads, codex, claude) = stores()
         defer { threads.stop() }
         let settings = SettingsStore(storage: storage, threadStore: threads, codexStore: codex, claudeStore: claude)
-        let list = MenuBarLimitList(settings: settings, claude: claude, claude2: settings.claude2Store)
+        let list = MenuBarLimitList(settings: settings, claude: claude, claude2: settings.claude2Store, antigravity: settings.antigravityStore)
         let opus = MenuBarLimit(.claude, .window(.model("opus 4")))
         #expect(list.rows.count == original.count)
         #expect(list.detail(for: opus) == "Not reported now")
@@ -1408,7 +1497,7 @@ extension SettingsStoreTests {
         let (threads, codex, claude) = stores()
         defer { threads.stop() }
         let settings = SettingsStore(storage: MemoryStorage(), threadStore: threads, codexStore: codex, claudeStore: claude)
-        let list = MenuBarLimitList(settings: settings, claude: claude, claude2: settings.claude2Store)
+        let list = MenuBarLimitList(settings: settings, claude: claude, claude2: settings.claude2Store, antigravity: settings.antigravityStore)
         #expect(list.rows == MenuBarLimit.defaultSelection.keys.sorted())
         #expect(list.rows.allSatisfy { list.detail(for: $0) == "Off" })
     }

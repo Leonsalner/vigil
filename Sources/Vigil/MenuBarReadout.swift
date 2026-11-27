@@ -1,3 +1,4 @@
+import VigilCLICore
 import Foundation
 
 // MARK: - Settings (1.0d, Ideate round 12)
@@ -61,8 +62,26 @@ public enum MenuBarMode: String, CaseIterable, Sendable {
 public enum MenuBarProvider: String, Hashable, Sendable {
     case codex
     case claude
+    case antigravity
+    case devin
 
-    public var displayName: String { self == .codex ? "Codex" : "Claude" }
+    public var displayName: String {
+        switch self {
+        case .codex: "Codex"
+        case .claude: "Claude"
+        case .antigravity: "Antigravity"
+        case .devin: "Devin"
+        }
+    }
+
+    public var usageSource: String {
+        switch self {
+        case .codex: "Codex app-server"
+        case .claude: "Claude Code usage (experimental)"
+        case .antigravity: "agy /usage"
+        case .devin: "Devin CLI cache"
+        }
+    }
 }
 
 /// A usage window as the readout names it. Model windows carry Claude's normalized model id.
@@ -70,11 +89,12 @@ public enum MenuBarWindowKind: Hashable, Comparable, Sendable {
     case fiveHour
     case weekly
     case model(String)
+    case bucket(String)
 
     /// Tie order for Highest used: five-hour, weekly, then models by id.
     public static func < (lhs: Self, rhs: Self) -> Bool {
         switch (lhs, rhs) {
-        case let (.model(a), .model(b)): a < b
+        case let (.model(a), .model(b)), let (.bucket(a), .bucket(b)): a < b
         default: lhs.rank < rhs.rank
         }
     }
@@ -84,6 +104,7 @@ public enum MenuBarWindowKind: Hashable, Comparable, Sendable {
         case .fiveHour: 0
         case .weekly: 1
         case .model: 2
+        case .bucket: 3
         }
     }
 }
@@ -112,7 +133,7 @@ public struct MenuBarLimit: Hashable, Comparable, Sendable {
         MenuBarLimit(.codex2, .window(.fiveHour)): nil,
         MenuBarLimit(.claude, .window(.fiveHour)): nil,
     ]
-    public static let allHighest: Selection = Dictionary(uniqueKeysWithValues: AccountRef.allCases.map { (MenuBarLimit($0, .highest), nil) })
+    public static let allHighest: Selection = Dictionary(uniqueKeysWithValues: [AccountRef.codex, .codex2, .claude, .claude2].map { (MenuBarLimit($0, .highest), nil) })
 
     /// Codex 1 → Codex 2 → Claude → Claude 2; within an account 5-hour, Weekly, models by id, Highest used.
     public static func < (lhs: Self, rhs: Self) -> Bool {
@@ -132,6 +153,7 @@ public struct MenuBarLimit: Hashable, Comparable, Sendable {
         case .window(.fiveHour): "fiveHour"
         case .window(.weekly): "weekly"
         case .window(.model(let id)): "model:\(id)"
+        case .window(.bucket(let id)): "bucket:\(id)"
         case .highest: "highest"
         }
         return "\(account.rawValue):\(kind)"
@@ -145,6 +167,9 @@ public struct MenuBarLimit: Hashable, Comparable, Sendable {
         case ("weekly", 2): self.init(account, .window(.weekly))
         case ("highest", 2): self.init(account, .highest)
         case ("model", 3) where !parts[2].isEmpty: self.init(account, .window(.model(parts[2])))
+        case ("bucket", 3) where account == .antigravity && AntigravityBucket.validID(parts[2]):
+            // Duration comes from the reported window, never an ID suffix.
+            self.init(account, .window(.bucket(parts[2])))
         default: return nil
         }
     }
@@ -358,9 +383,16 @@ public enum MenuBarAccountBadge: Hashable, Sendable {
         switch account {
         case .codex: "1"
         case .codex2: "2"
-        case .claude: nil
+        case .claude, .antigravity, .devin: nil
         case .claude2: "2"
         }
+    }
+}
+
+public enum MenuBarWindowNames: String, CaseIterable, Sendable {
+    case whenAmbiguous, never
+    public var label: String {
+        self == .whenAmbiguous ? "Logo only, name when ambiguous" : "Logo only"
     }
 }
 
@@ -370,6 +402,7 @@ public struct MenuBarPreferences: Equatable, Sendable {
     /// The default rule for every ticked limit without its own.
     public var showUsage: MenuBarShowUsage
     public var labels: MenuBarLabelStyle
+    public var windowNames: MenuBarWindowNames
     public var codexMarker: MenuBarCodexMarker
     public var waitingCount: MenuBarWaitingCount
     /// Accounts without an entry use Default.
@@ -385,6 +418,7 @@ public struct MenuBarPreferences: Equatable, Sendable {
         limits: MenuBarLimit.Selection = MenuBarLimit.defaultSelection,
         showUsage: MenuBarShowUsage = .defaultValue,
         labels: MenuBarLabelStyle = .defaultValue,
+        windowNames: MenuBarWindowNames = .whenAmbiguous,
         waitingCount: MenuBarWaitingCount = .defaultValue,
         codexMarker: MenuBarCodexMarker = .defaultValue,
         badges: [AccountRef: MenuBarAccountBadge] = [:],
@@ -398,6 +432,7 @@ public struct MenuBarPreferences: Equatable, Sendable {
         self.limits = limits
         self.showUsage = showUsage
         self.labels = labels
+        self.windowNames = windowNames
         self.waitingCount = waitingCount
         self.codexMarker = codexMarker
         self.badges = badges
@@ -452,13 +487,17 @@ public struct MenuBarAccountInput: Equatable, Sendable {
     public var source: String
     public var bankedResets: BankedResets?
     public var windows: [MenuBarWindowInput]
+    /// Why a selected window is missing from a reading, in place of "not reported" (DV1).
+    public var missingWindowReason: String?
+    /// A completed read confirmed no usage file exists yet (DV1).
+    public var noReading: Bool
 
     public init(
         account: AccountRef, nickname: String? = nil, availability: UsageAvailability = .present,
         failure: String? = nil, isPaused: Bool = false, previousAccount: Bool = false,
         accountStale: Bool = false, age: TimeInterval? = nil, receivedAt: Date? = nil,
         isRefreshing: Bool = false, source: String? = nil, windows: [MenuBarWindowInput] = [],
-        bankedResets: BankedResets? = nil
+        bankedResets: BankedResets? = nil, missingWindowReason: String? = nil, noReading: Bool = false
     ) {
         self.account = account
         self.nickname = nickname
@@ -470,9 +509,11 @@ public struct MenuBarAccountInput: Equatable, Sendable {
         self.age = age
         self.receivedAt = receivedAt
         self.isRefreshing = isRefreshing
-        self.source = source ?? (account.provider == .claude ? "Claude Code usage (experimental)" : "Codex app-server")
+        self.source = source ?? account.provider.usageSource
         self.windows = windows
         self.bankedResets = bankedResets
+        self.missingWindowReason = missingWindowReason
+        self.noReading = noReading
     }
 
     var hasReading: Bool { receivedAt != nil }
@@ -488,44 +529,58 @@ public struct MenuBarAccountInput: Equatable, Sendable {
         return window.window.observedAt < receivedAt
     }
 
-    enum Phase { case notSetUp, checking, awaiting, failedNoData, hasData }
+    enum Phase { case notSetUp, checking, awaiting, noReading, failedNoData, hasData }
 
     var phase: Phase {
         if availability == .notSetUp { return .notSetUp }
         if hasReading { return .hasData }
         if availability == .checking { return .checking }
         if failure != nil || isPaused { return .failedNoData }
+        if noReading && !isRefreshing { return .noReading }
         return .awaiting
     }
+}
+
+/// The keep-awake state for the tooltip header.
+public enum MenuBarAwake: Equatable, Sendable {
+    case keeping
+    case notKeeping
+    /// The power assertion failed; its fixed display line.
+    case failed(String)
 }
 
 public struct MenuBarInput: Equatable, Sendable {
     public var aggregate: AggregateState
     public var counts: AttentionCounts
     public var health: MenuBarThreadHealth
-    public var awakeLine: String
+    /// Nil leaves the awake state out of the tooltip.
+    public var awake: MenuBarAwake?
     public var codex: MenuBarAccountInput
     public var codex2: MenuBarAccountInput
     public var claude: MenuBarAccountInput
     /// The optional second Claude account; not set up (omitted) unless its setting is on.
     public var claude2: MenuBarAccountInput
+    public var antigravity: MenuBarAccountInput
+    public var devin: MenuBarAccountInput
     public var preferences: MenuBarPreferences
     public var now: Date
 
     public init(
         aggregate: AggregateState, counts: AttentionCounts, health: MenuBarThreadHealth = .healthy,
-        awakeLine: String = "", codex: MenuBarAccountInput, codex2: MenuBarAccountInput,
-        claude: MenuBarAccountInput, claude2: MenuBarAccountInput? = nil,
-        preferences: MenuBarPreferences, now: Date
+        awake: MenuBarAwake? = nil, codex: MenuBarAccountInput, codex2: MenuBarAccountInput,
+        claude: MenuBarAccountInput, claude2: MenuBarAccountInput? = nil, antigravity: MenuBarAccountInput? = nil,
+        devin: MenuBarAccountInput? = nil, preferences: MenuBarPreferences, now: Date
     ) {
         self.aggregate = aggregate
         self.counts = counts
         self.health = health
-        self.awakeLine = awakeLine
+        self.awake = awake
         self.codex = codex
         self.codex2 = codex2
         self.claude = claude
         self.claude2 = claude2 ?? MenuBarAccountInput(account: .claude2, availability: .notSetUp)
+        self.antigravity = antigravity ?? MenuBarAccountInput(account: .antigravity, availability: .notSetUp)
+        self.devin = devin ?? MenuBarAccountInput(account: .devin, availability: .notSetUp)
         self.preferences = preferences
         self.now = now
     }
@@ -536,6 +591,8 @@ public struct MenuBarInput: Equatable, Sendable {
         case .codex2: codex2
         case .claude: claude
         case .claude2: claude2
+        case .antigravity: antigravity
+        case .devin: devin
         }
     }
 }
@@ -543,7 +600,7 @@ public struct MenuBarInput: Equatable, Sendable {
 // MARK: - Output
 
 /// One inline usage item. Natural width with a two-digit numeric reservation; freshness
-/// never changes geometry. Compact Highest used keeps its real identity without model text.
+/// never changes geometry. Semantic limit names stay independent of optional drawn names.
 public struct MenuBarSlot: Equatable, Sendable {
     public enum Identity: Hashable, Sendable {
         case window(AccountRef, MenuBarWindowKind)
@@ -551,7 +608,7 @@ public struct MenuBarSlot: Equatable, Sendable {
         case provider(MenuBarProvider)
     }
 
-    /// Only explicit model items reserve a model-name field.
+    /// Layout role; only a resolved modelName reserves drawn name width.
     public enum WindowField: Int, Comparable, Sendable {
         case compact
         case short
@@ -572,6 +629,8 @@ public struct MenuBarSlot: Equatable, Sendable {
     public var accountText: String
     /// Sanitized model name for a model window; drawn in a bounded field.
     public var modelName: String?
+    /// Full semantic name, independent of the optionally drawn short name.
+    public var limitLabel: String? = nil
     /// "81%", "999+%", "!" or "…".
     public var valueText: String
     /// Unrounded percent; nil for a nonnumeric state.
@@ -585,14 +644,19 @@ public struct MenuBarSlot: Equatable, Sendable {
     }
     /// Nil when only explicit selections show this slot.
     public var highestRole: HighestRole? = nil
+    public var durationMinutes: Int? = nil
 
-    /// Named model values already identify their window; anonymous ones use the weekly marker.
+    /// Duration markers remain independent of optional model/bucket name text.
     /// A "!" has no reading, so it has no marker; nor does a Highest used "…", which stands
     /// for the whole account rather than one limit.
     public var markKind: MenuBarWindowKind? {
-        guard valueText != "!", modelName == nil, case .window(_, let kind) = identity else { return nil }
+        guard valueText != "!", case .window(_, let kind) = identity else { return nil }
         if valueText == "…", !selections.contains(where: { $0.kind != .highest }) { return nil }
-        return kind == .fiveHour ? .fiveHour : .weekly
+        switch kind {
+        case .fiveHour: return .fiveHour
+        case .weekly, .model: return .weekly
+        case .bucket: return durationMinutes == 300 ? .fiveHour : durationMinutes == 10_080 ? .weekly : nil
+        }
     }
 }
 
@@ -650,12 +714,7 @@ public enum MenuBarText {
     /// Control characters and newlines become spaces, runs of whitespace collapse, and the
     /// result is clipped. Used for provider-supplied model names and versions.
     public static func sanitize(_ text: String, maxLength: Int = 40) -> String {
-        let flattened = String(text.map { character in
-            character.unicodeScalars.contains { CharacterSet.newlines.contains($0) || $0.properties.generalCategory == .control }
-                ? " " : character
-        })
-        let collapsed = flattened.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        return String(collapsed.prefix(maxLength)).trimmingCharacters(in: .whitespaces)
+        AntigravityBucketPresentation.sanitize(text, maxLength: maxLength)
     }
 
     /// Integer percent used, bounded to `999+%` for display only.
@@ -706,6 +765,29 @@ public enum MenuBarReadoutFormatter {
             if case .window(_, let kindA) = a.identity, case .window(_, let kindB) = b.identity { return kindA < kindB }
             return false
         }
+        // Resolve names after membership, merging and rules; account badges distinguish slots.
+        let ownRules = Set(preferences.limits.compactMap { $0.value == nil ? nil : $0.key })
+        func effectiveMarker(_ slot: MenuBarSlot) -> MenuBarWindowKind? {
+            if preferences.markerScope == .ownRule,
+               !slot.selections.contains(where: ownRules.contains) { return nil }
+            switch slot.markKind {
+            case .fiveHour? where preferences.fiveHourMarker: return .fiveHour
+            case .weekly? where preferences.weeklyMarker: return .weekly
+            default: return nil
+            }
+        }
+        let resolvedSlots = slots
+        for index in slots.indices {
+            guard case .window(let account, let kind) = slots[index].identity else { continue }
+            let named: Bool
+            switch kind { case .model, .bucket: named = true; default: named = false }
+            guard named else { continue }
+            let ambiguous = resolvedSlots.indices.contains { other in
+                guard other != index, case .window(let otherAccount, _) = resolvedSlots[other].identity else { return false }
+                return account == otherAccount && effectiveMarker(slots[index]) == effectiveMarker(resolvedSlots[other])
+            }
+            slots[index].modelName = preferences.windowNames == .whenAmbiguous && ambiguous ? shortName(kind, label: slots[index].limitLabel) : nil
+        }
         // Both also shows "?" when agent tracking is lost, as Agent status does.
         let active = input.aggregate == .working || input.aggregate == .waiting || input.aggregate == .unknown
         let liveStatus = preferences.mode == .status || (preferences.mode == .both && active)
@@ -728,7 +810,7 @@ public enum MenuBarReadoutFormatter {
                 else if !hidden.isEmpty { .belowThreshold }
                 else { .notReported }
         }
-        let tooltip = tooltipLines(input, resolutions: resolutions)
+        let tooltip = tooltipLines(input, slots: slots, resolutions: resolutions)
         return MenuBarPresentation(
             aggregate: input.aggregate,
             symbolName: symbolName(for: liveStatus ? input.aggregate : .idle),
@@ -765,7 +847,10 @@ public enum MenuBarReadoutFormatter {
     struct Resolution {
         let item: MenuBarLimit
         let slot: MenuBarSlot?
-        let detail: String
+        /// Fixed words for why the value is unavailable or missing; nil when it reads normally.
+        var reason: String? = nil
+        /// Highest used only: the account's limits it could not compare.
+        var coverage: String? = nil
     }
 
     private struct Candidate {
@@ -794,29 +879,31 @@ public enum MenuBarReadoutFormatter {
     private static func resolveExplicit(
         _ item: MenuBarLimit, account: MenuBarAccountInput, kind: MenuBarWindowKind, input: MenuBarInput
     ) -> Resolution {
-        let heading = "\(accountHeading(account)) — \(windowName(kind, account.window(kind)?.name))"
-        let field: MenuBarSlot.WindowField = if kind == .fiveHour { .compact } else if case .model = kind { .model } else { .short }
+        let field: MenuBarSlot.WindowField = if kind == .fiveHour { .compact } else if case .model = kind { .model } else if case .bucket = kind { .model } else { .short }
         switch account.phase {
-        case .notSetUp:
-            return Resolution(item: item, slot: nil, detail: "\(heading): not set up")
+        case .notSetUp, .noReading:
+            return Resolution(item: item, slot: nil)
         case .checking, .awaiting:
             var slot = dashSlot(item, identity: .window(account.account, kind), account: account, field: field, input: input)
             slot.valueText = "…"
-            return Resolution(item: item, slot: slot, detail: "\(heading): reading usage / checking setup")
+            return Resolution(item: item, slot: slot)
         case .failedNoData:
             let slot = dashSlot(item, identity: .window(account.account, kind), account: account, field: field, input: input)
-            return Resolution(item: item, slot: slot, detail: "\(heading): unavailable" + suffix(account))
+            return Resolution(item: item, slot: slot, reason: reasonText([], account))
         case .hasData:
             guard let window = account.window(kind) else {
-                return Resolution(item: item, slot: nil, detail: "\(heading): not reported" + suffix(account))
+                if case .bucket = kind {
+                    return Resolution(item: item, slot: dashSlot(item, identity: .window(account.account, kind), account: account, field: field, input: input), reason: reasonText(["not reported"], account))
+                }
+                return Resolution(item: item, slot: nil, reason: reasonText(["not reported"], account))
             }
             guard let percent = validPercent(window.window) else {
                 let slot = dashSlot(item, identity: .window(account.account, kind), account: account, field: field, input: input)
-                return Resolution(item: item, slot: slot, detail: "\(heading): invalid value, unavailable" + suffix(account))
+                return Resolution(item: item, slot: slot, reason: reasonText(["invalid value"], account))
             }
             let degraded = account.isDegraded || account.isRetained(window)
             let slot = numericSlot(item, account: account, window: window, percent: percent, degraded: degraded, field: field, input: input)
-            return Resolution(item: item, slot: slot, detail: "\(heading): " + valueDetail(account, window, percent: percent, degraded: degraded, rule: input.preferences.rule(for: item), input: input))
+            return Resolution(item: item, slot: slot)
         }
     }
 
@@ -824,38 +911,36 @@ public enum MenuBarReadoutFormatter {
         _ item: MenuBarLimit, account: MenuBarAccountInput, input: MenuBarInput
     ) -> Resolution {
         let field: MenuBarSlot.WindowField = .compact
-        var gaps: [String] = []
+        // Any gap makes coverage incomplete; only window gaps are named, because a degraded
+        // account already reads "last known" with its reason.
+        var incomplete = false
+        var windowGaps: [String] = []
         var anyFailure = false
-        let name = accountHeading(account)
         switch account.phase {
-        case .notSetUp:
+        case .notSetUp, .noReading:
             break
-        case .checking:
-            gaps.append("\(name) checking setup")
-        case .awaiting:
-            gaps.append("\(name) reading usage")
+        case .checking, .awaiting:
+            incomplete = true
         case .failedNoData:
             anyFailure = true
-            gaps.append("\(name) unavailable" + parenthesized(account))
+            incomplete = true
         case .hasData:
             if account.isDegraded {
                 anyFailure = anyFailure || account.failure != nil || account.previousAccount || account.isPaused
-                gaps.append(name + parenthesized(account))
+                incomplete = true
             }
             for window in account.windows {
-                let label = "\(name) \(windowName(window.kind, window.name))"
+                let label = tooltipLimit(window.kind, name: window.name)
                 guard validPercent(window.window) != nil else {
                     anyFailure = true
-                    gaps.append("\(label) invalid value")
+                    windowGaps.append("\(label) invalid value")
                     continue
                 }
                 let retained = account.isRetained(window)
-                if retained, !account.isDegraded { gaps.append("\(label) retained") }
+                if retained, !account.isDegraded { windowGaps.append("\(label) retained") }
             }
         }
-        let title = "\(item.menuLabel()) —"
-        let incomplete = !gaps.isEmpty
-        let gapText = gaps.joined(separator: "; ")
+        incomplete = incomplete || !windowGaps.isEmpty
 
         guard let winner = highestUsedCandidate(account) else {
             if anyFailure {
@@ -863,32 +948,26 @@ public enum MenuBarReadoutFormatter {
                     identity: .window(account.account, .fiveHour),
                     selections: [item], provider: account.account.provider,
                     tag: tag(account.account, input), tagSymbol: tagSymbol(account.account, input),
-                    accountText: account.account.rawValue,
+                    accountText: account.account.defaultName,
                     modelName: nil, valueText: "!",
                     percent: nil, degraded: true, windowField: field, highestRole: .winner
                 )
-                return Resolution(item: item, slot: slot, detail: "\(title) unavailable: \(gapText)")
+                return Resolution(item: item, slot: slot, reason: reasonText(windowGaps.isEmpty ? [] : ["invalid value"], account))
             }
-            let reason = gaps.isEmpty ? "\(accountHeading(account)) no usage reported" : gapText
-            if !gaps.isEmpty {
+            if incomplete {
                 var slot = dashSlot(item, identity: .window(account.account, .fiveHour),
                                     account: account, field: field, input: input)
                 slot.valueText = "…"
                 slot.highestRole = .winner
-                return Resolution(item: item, slot: slot, detail: "\(title) \(reason)")
+                return Resolution(item: item, slot: slot)
             }
-            return Resolution(item: item, slot: nil, detail: "\(title) \(reason)")
+            return Resolution(item: item, slot: nil, reason: "no usage reported")
         }
         let degraded = incomplete || winner.degraded
         var slot = numericSlot(item, account: winner.account, window: winner.input, percent: winner.percent,
                                degraded: degraded, field: field, input: input)
         slot.highestRole = .winner
-        let location = "\(accountHeading(winner.account)) \(windowName(winner.input.kind, winner.input.name))"
-        var detail = "\(title) \(incomplete ? "highest reported, " : "")\(location): "
-            + valueDetail(winner.account, winner.input, percent: winner.percent, degraded: winner.degraded,
-                          shownDegraded: degraded, rule: input.preferences.rule(for: item), input: input)
-        if incomplete { detail += "; coverage incomplete: \(gapText)" }
-        return Resolution(item: item, slot: slot, detail: detail)
+        return Resolution(item: item, slot: slot, coverage: windowGaps.isEmpty ? nil : windowGaps.joined(separator: ", "))
     }
 
     /// The account's other limits at or above "Also show others"; each is its own slot.
@@ -903,10 +982,7 @@ public enum MenuBarReadoutFormatter {
             var slot = numericSlot(item, account: account, window: window, percent: percent,
                                    degraded: degraded, field: .compact, input: input)
             slot.highestRole = .other
-            let location = "\(accountHeading(account)) \(windowName(window.kind, window.name))"
-            let detail = "Also shown (others \(input.preferences.highestAlso.label.lowercased())) — \(location): "
-                + valueDetail(account, window, percent: percent, degraded: degraded, rule: input.preferences.rule(for: item), input: input)
-            return Resolution(item: item, slot: slot, detail: detail)
+            return Resolution(item: item, slot: slot)
         }
     }
 
@@ -939,12 +1015,17 @@ public enum MenuBarReadoutFormatter {
         _ item: MenuBarLimit, account: MenuBarAccountInput, window: MenuBarWindowInput, percent: Double,
         degraded: Bool, field: MenuBarSlot.WindowField, input: MenuBarInput
     ) -> MenuBarSlot {
-        let modelName: String? = if case .model = window.kind, field != .compact { window.name.isEmpty ? "Model" : window.name } else { nil }
+        let modelName: String?
+        switch window.kind {
+        case .model: modelName = field == .compact ? nil : (window.name.isEmpty ? "Model" : window.name)
+        case .bucket: modelName = field == .compact ? nil : (window.name.isEmpty ? "Limit" : window.name)
+        case .fiveHour, .weekly: modelName = nil
+        }
         return MenuBarSlot(
             identity: .window(account.account, window.kind), selections: [item],
             provider: account.account.provider, tag: tag(account.account, input),
-            tagSymbol: tagSymbol(account.account, input), accountText: account.account.rawValue, modelName: modelName,
-            valueText: MenuBarText.percent(percent), percent: percent, degraded: degraded, windowField: field
+            tagSymbol: tagSymbol(account.account, input), accountText: account.account.defaultName, modelName: modelName,
+            limitLabel: MenuBarText.sanitize(window.name), valueText: MenuBarText.percent(percent), percent: percent, degraded: degraded, windowField: field, durationMinutes: window.window.durationMinutes
         )
     }
 
@@ -952,15 +1033,35 @@ public enum MenuBarReadoutFormatter {
         _ item: MenuBarLimit, identity: MenuBarSlot.Identity, account: MenuBarAccountInput,
         field: MenuBarSlot.WindowField, input: MenuBarInput
     ) -> MenuBarSlot {
-        var modelName: String?
+        var semanticName: String?
         if case .window(_, let kind) = identity {
-            if case .model(let id) = kind { modelName = account.window(kind)?.name ?? id.capitalized }
+            semanticName = account.window(kind)?.name
+            if semanticName?.isEmpty != false {
+                switch kind {
+                case .model(let id): semanticName = id.capitalized
+                case .bucket(let id): semanticName = AntigravityBucketPresentation.displayName(id: id, name: "", groupName: "", description: "", rawWindow: "")
+                default: break
+                }
+            }
         }
         return MenuBarSlot(
             identity: identity, selections: [item], provider: account.account.provider,
-            tag: tag(account.account, input), tagSymbol: tagSymbol(account.account, input), accountText: account.account.rawValue, modelName: modelName,
-            valueText: "!", percent: nil, degraded: true, windowField: field
+            tag: tag(account.account, input), tagSymbol: tagSymbol(account.account, input), accountText: account.account.defaultName, modelName: nil,
+            limitLabel: semanticName.map { MenuBarText.sanitize($0) }, valueText: "!", percent: nil, degraded: true, windowField: field
         )
+    }
+
+    private static func shortName(_ kind: MenuBarWindowKind, label: String?) -> String {
+        let label = MenuBarText.sanitize(label ?? "")
+        switch kind {
+        case .model(let id): return label.isEmpty ? id.capitalized : label
+        case .bucket(let id):
+            let family = label.components(separatedBy: " · ").first ?? label
+            if family == "Claude & GPT" { return "C&G" }
+            if !family.isEmpty { return family }
+            return AntigravityBucketPresentation.group(id: id).title
+        default: return label
+        }
     }
 
     private static func tag(_ account: AccountRef, _ input: MenuBarInput) -> String? {
@@ -978,14 +1079,27 @@ public enum MenuBarReadoutFormatter {
 
     // MARK: Tooltip
 
-    static func accountHeading(_ account: MenuBarAccountInput) -> String {
-        let provider = switch account.account {
-        case .codex: "Codex 1"
-        case .codex2: "Codex 2"
-        case .claude: "Claude"
-        case .claude2: "Claude 2"
+    /// Short account names for the tooltip: the nickname label when one is set, otherwise the
+    /// menu bar name ("Codex 1"). Accounts that would print the same name use their menu bar
+    /// names instead, which are unique.
+    static func tooltipNames(_ input: MenuBarInput) -> [AccountRef: String] {
+        var names: [AccountRef: String] = [:]
+        for ref in AccountRef.allCases {
+            let nickname = input.account(ref).nickname
+            names[ref] = nickname.flatMap(AccountNickname.normalize) == nil
+                ? ref.title : AccountNickname.displayLabel(for: ref, nickname: nickname)
         }
-        return account.nickname.map { "\(provider) · \(MenuBarText.sanitize($0))" } ?? provider
+        let shown = AccountRef.allCases.filter { input.account($0).phase != .notSetUp }
+        while true {
+            let groups = Dictionary(grouping: shown) { (names[$0] ?? $0.title).lowercased() }
+            let clashing = groups.values.filter { $0.count > 1 }.joined().filter { names[$0] != $0.title }
+            if clashing.isEmpty { return names }
+            for ref in clashing { names[ref] = ref.title }
+        }
+    }
+
+    static func accountHeading(_ account: MenuBarAccountInput) -> String {
+        AccountNickname.displayLabel(for: account.account, nickname: account.nickname)
     }
 
     static func windowName(_ kind: MenuBarWindowKind, _ name: String?) -> String {
@@ -994,6 +1108,21 @@ public enum MenuBarReadoutFormatter {
         case .weekly: "Weekly"
         case .model(let id):
             "\(name.flatMap { $0.isEmpty ? nil : $0 } ?? id.capitalized) weekly"
+        case .bucket(let id): name.flatMap { $0.isEmpty ? nil : $0 } ?? AntigravityBucketPresentation.displayName(id: id, name: "", groupName: "", description: "", rawWindow: "")
+        }
+    }
+
+    /// The tooltip's short limit name: "5h", "weekly", "Fable weekly", "Argon weekly".
+    static func tooltipLimit(_ kind: MenuBarWindowKind, name: String?) -> String {
+        switch kind {
+        case .fiveHour: return "5h"
+        case .weekly: return "weekly"
+        case .model: return windowName(kind, name)
+        case .bucket:
+            return windowName(kind, name)
+                .replacingOccurrences(of: " · 5 hours", with: " 5h")
+                .replacingOccurrences(of: " · Window unknown", with: " (window unknown)")
+                .replacingOccurrences(of: " · ", with: " ")
         }
     }
 
@@ -1007,92 +1136,148 @@ public enum MenuBarReadoutFormatter {
         return notes
     }
 
-    /// "; note; note" after a detail, or empty.
-    private static func suffix(_ account: MenuBarAccountInput) -> String {
-        notes(account).map { "; \($0)" }.joined()
-    }
-
-    /// " (note, note)" after a source name in a coverage list, or empty.
-    private static func parenthesized(_ account: MenuBarAccountInput) -> String {
-        let notes = notes(account)
-        return notes.isEmpty ? "" : " (\(notes.joined(separator: ", ")))"
-    }
-
-    /// The percent to one decimal, without a trailing ".0" (99.96 reads 100, not 100.0).
+    /// The percent to one decimal, without a trailing ".0" (99.96 reads 100, not 100.0), so a
+    /// hidden 74.9 never reads as the 75 it is hidden below.
     private static func exactPercent(_ percent: Double) -> String {
         let tenth = (percent * 10).rounded() / 10
         return String(format: tenth.rounded() == tenth ? "%.0f" : "%.1f", tenth)
     }
 
-    /// `degraded` describes the value itself; `shownDegraded` is the slot's treatment, which also
-    /// counts incomplete combined coverage and decides whether a threshold hides it.
-    private static func valueDetail(
-        _ account: MenuBarAccountInput, _ window: MenuBarWindowInput, percent: Double, degraded: Bool,
-        shownDegraded: Bool? = nil, rule: MenuBarShowUsage, input: MenuBarInput
-    ) -> String {
-        var parts = ["\(degraded ? "last known " : "")\(exactPercent(percent))% used"]
-        parts.append("updated \(UsageFormat.age(window.window.age(at: input.now))) ago")
-        if account.isRetained(window) { parts.append("retained from an earlier reading") }
-        let notes = notes(account)
-        if !notes.isEmpty { parts += notes } else if degraded { parts.append("stale") }
-        let reset = UsageFormat.reset(window.window, now: input.now)
-        if let date = window.window.resetsAt, date > input.now {
-            parts.append("\(reset) (\(UsageFormat.detail(date)))")
-        } else {
-            parts.append(reset)
-        }
-        parts.append(account.source)
-        if let threshold = rule.threshold, !(shownDegraded ?? degraded), percent < threshold {
-            parts.append("hidden below \(Int(threshold))%")
-        }
-        return parts.joined(separator: "; ")
+    /// The given words, then the account's notes; nil when there are none.
+    private static func reasonText(_ words: [String], _ account: MenuBarAccountInput) -> String? {
+        let all = words + notes(account)
+        return all.isEmpty ? nil : all.joined(separator: ", ")
     }
 
-    private static func tooltipLines(_ input: MenuBarInput, resolutions: [Resolution]) -> [String] {
-        var lines = ["Vigil — \(threadSummary(input))"]
-        if !input.awakeLine.isEmpty { lines.append(input.awakeLine) }
-        if input.preferences.mode == .status, resolutions.contains(where: { $0.slot != nil }) {
-            lines.append("Menu bar usage off (Status)")
+    /// "weekly last known 93% · 18m ago · Probe timed out", or "weekly 93%" when current.
+    private static func valueText(
+        _ limit: String, _ account: MenuBarAccountInput, _ window: MenuBarWindowInput, percent: Double, now: Date
+    ) -> [String] {
+        // Whole percent like the bar, but never clipped to 999+%.
+        let value = String(format: "%.0f%%", percent.rounded())
+        guard account.isDegraded || account.isRetained(window) else {
+            return ["\(limit) \(value)"] + (devinAge(account).map { [$0] } ?? [])
         }
-        for account in AccountRef.allCases.map({ input.account($0) }) where account.phase != .notSetUp {
-            var facts = account.windows.map { window in
-                let label = window.kind == .fiveHour ? "5h" : windowName(window.kind, window.name)
-                guard let percent = validPercent(window.window) else { return "\(label) invalid value" }
-                return "\(label) \(account.isDegraded || account.isRetained(window) ? "last known " : "")\(exactPercent(percent))% used"
-                    + (account.isRetained(window) ? " (retained, \(UsageFormat.age(window.window.age(at: input.now))) ago)" : "")
+        var reasons = account.isRetained(window) ? ["retained"] : []
+        reasons += notes(account)
+        if reasons.isEmpty { reasons.append("stale") }
+        return ["\(limit) last known \(value)", "\(UsageFormat.age(window.window.age(at: now))) ago",
+                reasons.joined(separator: ", ")]
+    }
+
+    private static func devinAge(_ account: MenuBarAccountInput) -> String? {
+        account.account == .devin ? account.age.map { "\(UsageFormat.age($0)) ago" } : nil
+    }
+
+    /// One line per drawn slot, left to right, then problem lines only (2026-11-05).
+    private static func tooltipLines(_ input: MenuBarInput, slots: [MenuBarSlot], resolutions: [Resolution]) -> [String] {
+        var header = "Vigil · \(threadSummary(input))"
+        if input.awake == .keeping { header += " · keeping awake" }
+        var lines = [header]
+        if case .failed(let line)? = input.awake { lines.append(line) }
+        let names = tooltipNames(input)
+        func name(_ ref: AccountRef) -> String { names[ref] ?? ref.title }
+        let usageOn = input.preferences.mode != .status
+
+        for slot in slots {
+            let matching = resolutions.filter { $0.slot?.identity == slot.identity }
+            guard case .window(let ref, let kind) = slot.identity else {
+                lines.append("\(slot.provider.displayName) · unavailable")
+                continue
             }
-            if account.phase == .hasData, account.window(.fiveHour) == nil { facts.append("5-hour not reported") }
-            for item in input.preferences.limits.keys.sorted() {
-                if case .window(let kind) = item.kind, item.account == account.account,
-                   kind != .fiveHour, account.phase == .hasData, account.window(kind) == nil {
-                    facts.append("\(windowName(kind, nil)) not reported")
+            let account = input.account(ref)
+            let reason = matching.compactMap(\.reason).first
+            // A Highest used placeholder stands for the whole account, not one limit.
+            if slot.percent == nil, !slot.selections.contains(where: { $0.kind != .highest }) {
+                lines.append(slot.valueText == "…" ? "\(name(ref)) · reading"
+                             : "\(name(ref)) · unavailable" + (reason.map { " · \($0)" } ?? ""))
+                continue
+            }
+            let winner = slot.highestRole == .winner
+            let window = account.window(kind)
+            let limit = (winner ? "highest: " : "") + tooltipLimit(kind, name: window?.name ?? slot.limitLabel)
+            var parts: [String]
+            if let window, let percent = slot.percent {
+                parts = valueText(limit, account, window, percent: percent, now: input.now)
+            } else if slot.valueText == "…" {
+                parts = ["\(limit) reading"]
+            } else {
+                parts = ["\(limit) unavailable"] + (reason.map { [$0] } ?? [])
+            }
+            if winner, let gaps = matching.compactMap(\.coverage).first { parts.append("coverage incomplete: \(gaps)") }
+            lines.append("\(name(ref)) · " + parts.joined(separator: " · "))
+        }
+        if slots.isEmpty, usageOn {
+            lines.append("No limits in the menu bar · click for limits")
+        } else if !usageOn, resolutions.contains(where: { $0.slot != nil }) {
+            // Only when Status mode is the reason: accounts that are off resolve no slot.
+            lines.append("Menu bar usage off (Status) · click for limits")
+        }
+
+        let drawn = Set(slots.compactMap { slot -> AccountRef? in
+            if case .window(let ref, _) = slot.identity { return ref }
+            return nil
+        })
+        let drawnIdentities = Set(slots.map(\.identity))
+        for ref in AccountRef.allCases {
+            let account = input.account(ref)
+            guard account.phase != .notSetUp else { continue }
+            var problems: [String] = []
+            var hidden: [MenuBarSlot.Identity] = []
+            var explained = false
+            let age = devinAge(account).map { " · \($0)" } ?? ""
+            for resolution in resolutions where usageOn && resolution.item.account == ref {
+                let rule = input.preferences.rule(for: resolution.item)
+                if let slot = resolution.slot {
+                    // One line per hidden window, even when a tick and Highest used both hide it.
+                    guard !drawnIdentities.contains(slot.identity), !hidden.contains(slot.identity), let percent = slot.percent,
+                          !isShown(slot, rule), let threshold = rule.threshold,
+                          case .window(_, let kind) = slot.identity else { continue }
+                    hidden.append(slot.identity)
+                    let winner = resolutions.contains { $0.slot?.identity == slot.identity && $0.slot?.highestRole == .winner }
+                    let limit = (winner ? "highest: " : "") + tooltipLimit(kind, name: account.window(kind)?.name)
+                    problems.append("\(name(ref)) · \(limit) hidden below \(Int(threshold))% (now \(exactPercent(percent))%)\(age)")
+                } else if account.phase == .hasData {
+                    switch resolution.item.kind {
+                    case .window(let kind):
+                        guard account.window(kind) == nil else { continue }
+                        let note = kind == .fiveHour ? " (weekly not substituted)" : ""
+                        let missing = "\(tooltipLimit(kind, name: nil)) not reported\(note)"
+                        if ref == .devin || account.missingWindowReason != nil {
+                            let reason = account.missingWindowReason ?? missing
+                            let failure = account.failure.map { " · \($0)" } ?? ""
+                            problems.append("\(name(ref)) · \(reason)\(age)\(failure)")
+                            explained = true
+                            continue
+                        }
+                        problems.append("\(name(ref)) · \(missing)")
+                    case .highest:
+                        problems.append("\(name(ref)) · no usage reported")
+                    }
+                } else if account.phase == .noReading {
+                    problems.append("\(name(ref)) · no usage yet")
+                    explained = true
                 }
             }
-            if account.phase == .hasData, account.windows.isEmpty { facts.append("no usage reported") }
-            if account.account.provider == .codex {
-                // Zero banked resets says nothing, as the panel ticket hides at zero (B39).
-                if let resets = account.bankedResets {
-                    if resets.count > 0 { facts.append("\(account.isDegraded ? "last known " : "")\(resets.count) banked resets") }
-                } else {
-                    facts.append("Banked resets unknown")
-                }
-            }
-            if let age = account.age { facts.append("updated \(UsageFormat.age(age)) ago") }
-            facts += notes(account)
-            if account.phase == .awaiting || account.phase == .checking { facts.append("reading usage / checking setup") }
-            if account.phase == .failedNoData { facts.append("unavailable") }
-            for resolution in resolutions {
-                if case .window(let ref, let kind) = resolution.slot?.identity, ref == account.account {
-                    let rule = input.preferences.rule(for: resolution.item)
-                    if let slot = resolution.slot, !isShown(slot, rule), let threshold = rule.threshold {
-                        let fact = "\(windowName(kind, account.window(kind)?.name)) hidden below \(Int(threshold))%"
-                        if !facts.contains(fact) { facts.append(fact) }
+            if !drawn.contains(ref), !explained {
+                if account.phase == .failedNoData {
+                    problems.append("\(name(ref)) · unavailable" + (reasonText([], account).map { " · \($0)" } ?? ""))
+                } else if account.phase == .hasData, account.isDegraded {
+                    if let winner = highestUsedCandidate(account) {
+                        let limit = tooltipLimit(winner.input.kind, name: winner.input.name)
+                        problems.append("\(name(ref)) · " + valueText(limit, account, winner.input, percent: winner.percent, now: input.now)
+                            .joined(separator: " · "))
+                    } else if ref == .devin || account.missingWindowReason != nil {
+                        let reason = account.missingWindowReason ?? "no usage reported"
+                        let failure = account.failure.map { " · \($0)" } ?? ""
+                        problems.append("\(name(ref)) · \(reason)\(age)\(failure)")
+                    } else {
+                        problems.append("\(name(ref)) · no usage reported" + (reasonText([], account).map { " · \($0)" } ?? ""))
                     }
                 }
             }
-            lines.append("\(accountHeading(account)): " + facts.joined(separator: "; "))
+            for problem in problems where !lines.contains(problem) { lines.append(problem) }
         }
-        lines += resolutions.filter { $0.item.kind == .highest }.map(\.detail)
         return lines
     }
 

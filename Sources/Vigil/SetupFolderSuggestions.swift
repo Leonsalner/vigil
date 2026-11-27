@@ -27,4 +27,13 @@ enum SetupFolderSuggestions {
     static func primaryFound(_ provider: AccountFolder.Provider, userHome: URL) -> Bool {
         UsageSetupCheck.directoryExists(userHome.appendingPathComponent(provider == .codex ? ".codex" : ".claude", isDirectory: true))
     }
+
+    /// Whether the Devin CLI cache folder exists; neither `~/.cache/devin` nor its `cli` folder
+    /// may be a symlink, and no file in it is opened.
+    static func devinFound(userHome: URL) -> Bool {
+        let folder = DevinUsageReader.folder(userHome: userHome)
+        return [folder.deletingLastPathComponent(), folder].allSatisfy {
+            (try? FileManager.default.attributesOfItem(atPath: $0.path)[.type] as? FileAttributeType) == .typeDirectory
+        }
+    }
 }

@@ -36,7 +36,7 @@ enum MenuBarFixtures {
     ) -> MenuBarPresentation {
         MenuBarReadoutFormatter.resolve(MenuBarInput(
             aggregate: aggregate, counts: AttentionCounts(working: 1, waiting: waiting, unknown: 0),
-            awakeLine: "Keeping Mac awake · agents working", codex: codex, codex2: codex2, claude: claude,
+            awake: .keeping, codex: codex, codex2: codex2, claude: claude,
             preferences: MenuBarPreferences(mode: mode ?? (items.isEmpty ? .status : .both), limits: MenuBarLimit.migrate(items),
                                             showUsage: show, labels: labels),
             now: now))

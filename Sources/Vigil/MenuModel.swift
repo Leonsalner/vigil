@@ -37,22 +37,62 @@ public enum RightNowHold: Hashable, Sendable {
     case untilDismissed
     case untilLidOpens
     case timed(TimeInterval)
+    /// The next time the clock reads this, so a time already past today means tomorrow.
+    case untilClock(hour: Int, minute: Int)
 
-    public var label: String {
+    public var label: String { label(calendar: .current, locale: .current) }
+
+    public func label(calendar: Calendar, locale: Locale) -> String {
         switch self {
-        case .automatic: "Automatic"
-        case .untilDismissed: "Until I dismiss"
-        case .untilLidOpens: "Until lid opens"
-        case .timed(let interval): "For \(Int(interval / 60)) min"
+        case .automatic: return "Automatic"
+        case .untilDismissed: return "Until I dismiss"
+        case .untilLidOpens: return "Until lid opens"
+        case .timed(let interval): return "For \(Int(interval / 60)) min"
+        case .untilClock(let hour, let minute):
+            let time = calendar.date(bySettingHour: hour, minute: minute, second: 0, of: Date(timeIntervalSince1970: 0)) ?? .distantPast
+            return "Until \(HoldMinutes.timeText(time, calendar: calendar, locale: locale))"
         }
     }
 
-    public func hold(now: Date) -> KeepAwakeHold {
+    public func hold(now: Date, calendar: Calendar = .current) -> KeepAwakeHold {
         switch self {
         case .automatic: .automatic
         case .untilDismissed: .untilDismissed
         case .untilLidOpens: .untilLidOpens
         case .timed(let interval): .until(now.addingTimeInterval(interval))
+        case .untilClock(let hour, let minute):
+            .until(calendar.nextDate(after: now, matching: DateComponents(hour: hour, minute: minute, second: 0),
+                                     matchingPolicy: .nextTime) ?? now)
+        }
+    }
+
+    /// A saved preset: whole minutes ("30") or a 24-hour clock time ("10:30"). nil for the rest.
+    public var stored: String? {
+        switch self {
+        case .timed(let interval): String(Int(interval / 60))
+        case .untilClock(let hour, let minute): "\(hour):" + (minute < 10 ? "0" : "") + "\(minute)"
+        default: nil
+        }
+    }
+
+    public init?(stored: String) {
+        let parts = stored.split(separator: ":", omittingEmptySubsequences: false)
+        if parts.count == 2, let hour = Int(parts[0]), let minute = Int(parts[1]),
+           (0...23).contains(hour), (0...59).contains(minute) {
+            self = .untilClock(hour: hour, minute: minute)
+        } else if let minutes = HoldMinutes.parse(stored) {
+            self = .timed(TimeInterval(minutes) * 60)
+        } else {
+            return nil
+        }
+    }
+
+    /// Menu order for presets: durations by length, then clock times by time of day.
+    var presetOrder: Double {
+        switch self {
+        case .timed(let interval): interval
+        case .untilClock(let hour, let minute): 1e9 + Double(hour * 60 + minute)
+        default: -1
         }
     }
 }
@@ -84,9 +124,16 @@ public enum HoldMinutes {
 
     /// "Until 17:05", or "Until tomorrow 09:30" when the hold ends on a later day.
     public static func endText(minutes: Int, now: Date, calendar: Calendar = .current, locale: Locale = .current) -> String {
-        let end = now.addingTimeInterval(TimeInterval(minutes) * 60)
-        let time = end.formatted(Date.FormatStyle(date: .omitted, time: .shortened, locale: locale, calendar: calendar, timeZone: calendar.timeZone))
+        untilText(now.addingTimeInterval(TimeInterval(minutes) * 60), now: now, calendar: calendar, locale: locale)
+    }
+
+    public static func untilText(_ end: Date, now: Date, calendar: Calendar = .current, locale: Locale = .current) -> String {
+        let time = timeText(end, calendar: calendar, locale: locale)
         return calendar.isDate(end, inSameDayAs: now) ? "Until \(time)" : "Until tomorrow \(time)"
+    }
+
+    static func timeText(_ date: Date, calendar: Calendar, locale: Locale) -> String {
+        date.formatted(Date.FormatStyle(date: .omitted, time: .shortened, locale: locale, calendar: calendar, timeZone: calendar.timeZone))
     }
 }
 
@@ -97,6 +144,8 @@ public enum AccountRef: String, CaseIterable, Hashable, Sendable {
     case codex2
     case claude
     case claude2
+    case antigravity
+    case devin
 
     public init(_ id: CodexAccountID) {
         switch id {
@@ -116,6 +165,8 @@ public enum AccountRef: String, CaseIterable, Hashable, Sendable {
         switch self {
         case .codex, .codex2: .codex
         case .claude, .claude2: .claude
+        case .antigravity: .antigravity
+        case .devin: .devin
         }
     }
 
@@ -126,6 +177,16 @@ public enum AccountRef: String, CaseIterable, Hashable, Sendable {
         case .codex2: "Codex account 2"
         case .claude: "Claude account 1"
         case .claude2: "Claude account 2"
+        case .antigravity: "Antigravity"
+        case .devin: "Devin"
+        }
+    }
+
+    /// The account's name while it has no nickname: the provider, with "2" for a second account.
+    public var defaultName: String {
+        switch self {
+        case .codex2, .claude2: "\(provider.displayName) 2"
+        case .codex, .claude, .antigravity, .devin: provider.displayName
         }
     }
 
@@ -136,6 +197,8 @@ public enum AccountRef: String, CaseIterable, Hashable, Sendable {
         case .codex2: "Codex 2"
         case .claude: "Claude"
         case .claude2: "Claude 2"
+        case .antigravity: "Antigravity"
+        case .devin: "Devin"
         }
     }
 }
@@ -163,11 +226,21 @@ public enum AccountNickname {
         normalize(value) == value
     }
 
-    /// The raw id when unset; "Codex · <nickname>" or "Claude · <nickname>" when set.
-    public static func headerLabel(for account: AccountRef, nickname: String?) -> String {
-        guard let nickname, !nickname.isEmpty else { return account.rawValue }
-        return "\(account.provider.displayName) · \(nickname)"
+    public static func displayLabel(for account: AccountRef, nickname: String?) -> String {
+        guard let normalized = nickname.flatMap(normalize) else { return account.defaultName }
+        let clean = MenuBarText.sanitize(normalized)
+        func comparison(_ text: String) -> String {
+            text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+                .filter { $0.isLetter || $0.isNumber }
+        }
+        let provider = account.provider.displayName
+        return comparison(clean).hasPrefix(comparison(provider)) ? clean : "\(provider) · \(clean)"
     }
+
+    public static func headerLabel(for account: AccountRef, nickname: String?) -> String {
+        displayLabel(for: account, nickname: nickname)
+    }
+
 }
 
 /// A menu described as data (1.0c), so the gear and right-now menus are unit-tested without UI
@@ -255,7 +328,7 @@ public enum PanelMenus {
     ) -> [MenuNode] {
         [
             .submenu(title: "Keep awake", value: nil,
-                     children: rightNow(store: store, presets: SettingsStore.defaultTimedHoldPresets, custom: custom, now: now)),
+                     children: rightNow(store: store, presets: settings.holdPresets, custom: custom, now: now)),
             .item(title: "Refresh usage", shortcut: "r", enabled: canRefresh,
                   toolTip: canRefresh ? nil : refreshDisabledReason, action: refresh),
             .item(title: "Settings…", shortcut: ",", action: openSettings),
@@ -265,13 +338,13 @@ public enum PanelMenus {
 
     /// Shared by the panel and status menu; actions read the hold and clock at selection time.
     public static func rightNow(
-        store: ThreadStore, presets: [Int],
+        store: ThreadStore, presets: [RightNowHold],
         custom: @escaping @MainActor () -> Void,
         now: @escaping @MainActor () -> Date = Date.init
     ) -> [MenuNode] {
         // B40: hidden when the lid can't be read (a desktop Mac).
         let choices: [RightNowHold] = [.automatic, .untilDismissed] + (store.lidIsReadable ? [.untilLidOpens] : [])
-            + presets.map { .timed(TimeInterval($0) * 60) }
+            + presets
         var nodes = choices.map { choice in
             let blocked = choice == .untilLidOpens ? untilLidOpensBlocker(store.closedLid) : nil
             return MenuNode.item(title: choice.label,

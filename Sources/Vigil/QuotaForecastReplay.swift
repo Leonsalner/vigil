@@ -278,6 +278,15 @@ final class QuotaForecaster: ObservableObject {
         schedule()
     }
 
+    /// A user-cleared slot must not discard other providers' ready forecasts.
+    func clear(provider: String, slot: String) {
+        generation = usage.generation
+        results = results.filter { $0.key.provider != provider || $0.key.slot != slot }
+        pending = usage.keys
+        _ = usage.takeChanged()
+        schedule()
+    }
+
     /// Waits for in-flight work; for tests.
     func settle() async {
         while let task { await task.value }

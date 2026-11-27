@@ -58,6 +58,11 @@ public final class ThreadStore: ObservableObject {
             // The user's own hold choice ends the hold-off after an agent sleep request.
             if !isEvaluating, hold != oldValue { agentSleepHoldOffUntil = nil }
             if !isEvaluating { endedTimedHold = nil }
+            // PS1a: any hold choice drops a pending or armed hold-end sleep; only +15 keeps the override.
+            if !isEvaluating {
+                if !isExtendingHold { holdEndSleepOverride = settingHoldEndSleepOverride }
+                releaseSleep.cancelHoldEndSleep("hold changed")
+            }
             evaluateIfRunning()
         }
     }
@@ -65,6 +70,33 @@ public final class ThreadStore: ObservableObject {
     @Published public private(set) var endedTimedHold: EndedTimedHold?
     private var timedHoldStart: Date?
     private var isExtendingHold = false
+    /// `setHold`'s override, installed by the didSet before it evaluates; nil otherwise.
+    private var settingHoldEndSleepOverride: Bool?
+
+    /// PS1a: `vigil hold … --sleep|--no-sleep` for the current timed hold only; nil uses the setting.
+    @Published public private(set) var holdEndSleepOverride: Bool?
+    /// PS1a: whether the current timed hold sleeps when it ends; nil for other holds.
+    public var sleepAtHoldEnd: Bool? {
+        guard case .until = hold else { return nil }
+        return holdEndSleepOverride ?? holdEndSleepEnabled
+    }
+    /// PS1a: an ended hold's sleep waits for agents or for Vigil's assertion to release.
+    public var holdEndSleepPending: Bool { releaseSleep.holdEnd.isPending }
+    /// The previous running evaluation's `secondsAsleep`, to tell an expiry crossed during sleep.
+    private var lastSecondsAsleep: TimeInterval?
+
+    /// Sets a hold with its PS1a override (timed holds only), installed before the hold is evaluated.
+    public func setHold(_ hold: KeepAwakeHold, sleepAtEnd: Bool?) {
+        if case .until = hold { settingHoldEndSleepOverride = sleepAtEnd }
+        defer { settingHoldEndSleepOverride = nil }
+        self.hold = hold
+    }
+
+    /// PS1a: drop the override, a pending hold-end sleep and the armed rule's hold-end source.
+    public func cancelHoldEndSleep(_ reason: String) {
+        holdEndSleepOverride = nil
+        releaseSleep.cancelHoldEndSleep(reason)
+    }
 
     /// Adds time to a timed hold. Unlike picking a new hold, the ended-hold count keeps the first start.
     public func extendHold(by seconds: TimeInterval, now: Date = Date()) {
@@ -101,6 +133,10 @@ public final class ThreadStore: ObservableObject {
     @Published public var releaseSleepEnabled = true
     /// PS1: sleep once agents finish and the screen is off (lid open). Mirrored from settings.
     @Published public var afterWorkSleepEnabled = false
+    /// PS1a: sleep when a timed hold ends. Mirrored from settings; only an on→off change cancels existing intent.
+    @Published public var holdEndSleepEnabled = false {
+        didSet { if oldValue, !holdEndSleepEnabled { cancelHoldEndSleep("setting off") } }
+    }
     /// 1.1 phase 2: `vigil sleep` may put the Mac to sleep. Mirrored from settings; off cancels a request.
     @Published public var agentSleepEnabled = false {
         didSet { if !agentSleepEnabled { releaseSleep.cancelAgentSleep("setting off") } }
@@ -200,6 +236,8 @@ public final class ThreadStore: ObservableObject {
         powerAssertion.release()
         closedLid.stop()
         releaseSleep.reset()
+        holdEndSleepOverride = nil
+        lastSecondsAsleep = nil
         agentSleepHoldOffUntil = nil
         lastRunningDecision = nil
         databaseQueue.async { [database] in
@@ -272,14 +310,16 @@ public final class ThreadStore: ObservableObject {
     /// B40: "Until lid opens" is offered only when the lid can be read.
     public var lidIsReadable: Bool { lidClosed() != nil }
 
-    public func handleWake() {
+    public func handleWake(now: Date = Date()) {
         agentSleepHoldOffUntil = nil
+        // PS1a: the Mac slept, so a pending hold-end sleep no longer applies.
+        releaseSleep.cancelHoldEndSleep("wake")
         // The Mac slept, so "still awake" after an ended hold is no longer true.
         endedTimedHold = nil
         batteryMonitor.refresh()
         // B40: the Mac may have slept before the 1 s tick saw the lid close; an open lid on wake ends the hold.
         if hold == .untilLidOpens, lidClosed() == false { hold = .automatic }
-        evaluateKeepAwake()
+        evaluateKeepAwake(now: now)
     }
 
     /// `freshRead` is true only when this evaluation installs a successful T3 poll result.
@@ -287,11 +327,39 @@ public final class ThreadStore: ObservableObject {
         isEvaluating = true
         defer { isEvaluating = false }
         var expired: EndedTimedHold?
+        // PS1a: the Mac slept since the previous running evaluation (seconds asleep grew).
+        var slept = false
+        // PS1a: the first running evaluation after start has no baseline, so an expiry it sees
+        // happened while stopped and never arms.
+        let runningBefore = lastSecondsAsleep != nil
+        if isRunning {
+            let asleep = releaseSleep.secondsAsleep()
+            if let last = lastSecondsAsleep { slept = asleep - last > 1 }
+            lastSecondsAsleep = asleep
+        }
+        // PS1a: drop hold-end intent as soon as a sleep is seen, before any rule runs, so a fresh read
+        // processed ahead of the wake notification can't put the Mac back to sleep.
+        if slept { releaseSleep.cancelHoldEndSleep("slept") }
+        var holdEnded = false
         if case .until = hold, timedHoldStart == nil { timedHoldStart = now }
         if case .until(let until) = hold, now >= until {
             expired = EndedTimedHold(start: timedHoldStart ?? until, end: until)
             timedHoldStart = nil
+            let sleepAtEnd = holdEndSleepOverride ?? holdEndSleepEnabled
+            holdEndSleepOverride = nil
             hold = .automatic
+            if sleepAtEnd, isRunning {
+                let late = now.timeIntervalSince(until)
+                if slept {
+                    releaseSleep.holdEndLog("not armed: ended during sleep")
+                } else if !runningBefore {
+                    releaseSleep.holdEndLog("not armed: ended while stopped")
+                } else if late >= NotificationRules.holdEndedFreshness {
+                    releaseSleep.holdEndLog("not armed: seen \(Int(late)) s late")
+                } else {
+                    holdEnded = true
+                }
+            }
         }
         // B40: closed → open ends the hold; an unreadable lid never does.
         if hold == .untilLidOpens, let closed = lidClosed() {
@@ -354,6 +422,8 @@ public final class ThreadStore: ObservableObject {
                 freshRead: freshRead,
                 readbackOff: !closedLid.enabled || closedLid.sleepReadsOff,
                 threadBlocker: AfterWorkSleepRule.threadBlocker(threads: threads, health: health),
+                holdEnded: holdEnded,
+                decisionHolds: decision.hold,
                 now: now
             )
             lastRunningDecision = decision

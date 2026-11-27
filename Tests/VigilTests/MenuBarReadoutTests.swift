@@ -40,7 +40,7 @@ private func input(
     counts: AttentionCounts = AttentionCounts(working: 1, waiting: 0, unknown: 0), health: MenuBarThreadHealth = .healthy
 ) -> MenuBarInput {
     MenuBarInput(
-        aggregate: aggregate, counts: counts, health: health, awakeLine: "Keeping Mac awake",
+        aggregate: aggregate, counts: counts, health: health, awake: .keeping,
         codex: codex, codex2: codex2, claude: claude,
         preferences: MenuBarPreferences(mode: mode, limits: MenuBarLimit.migrate(items), showUsage: show, labels: labels, waitingCount: waitingCount),
         now: now
@@ -77,16 +77,16 @@ struct MenuBarReadoutTests {
         #expect(exact.tooltip.contains("250 waiting"))
     }
 
-    @Test("Tooltip names banked resets above zero, omits zero, and says when unknown")
+    @Test("The short tooltip leaves banked resets to the panel, known or not (2026-11-05)")
     func bankedResetTooltip() {
         func tooltip(_ resets: BankedResets?) -> String {
             var codex = account(.codex, fiveHour: 10)
             codex.bankedResets = resets
             return resolve(input(codex: codex)).tooltip
         }
-        #expect(tooltip(BankedResets(count: 2)).contains("2 banked resets"))
-        #expect(!tooltip(BankedResets(count: 0)).contains("banked reset"))
-        #expect(tooltip(nil).contains("Banked resets unknown"))
+        for resets in [BankedResets(count: 2), BankedResets(count: 0), nil] {
+            #expect(tooltip(resets) == "Vigil · 1 working · keeping awake\nCodex 1 · 5h 10%")
+        }
     }
 
     @Test("Unhealthy read resolves unknown despite retained waiting; snoozed waiting is excluded")
@@ -103,7 +103,7 @@ struct MenuBarReadoutTests {
         #expect(StateDeriver.computeAggregate(summaries: snoozed, health: .ok(at: now)) == .working)
         #expect(AttentionCounts(snoozed).waiting == 0)
         let lost = resolve(input(aggregate: .unknown, health: .lost(lastGood: now.addingTimeInterval(-180))))
-        #expect(lost.tooltip.hasPrefix("Vigil — T3 tracking lost; last good read 3m ago"))
+        #expect(lost.tooltip.hasPrefix("Vigil · T3 tracking lost; last good read 3m ago · keeping awake\n"))
         #expect(!lost.tooltip.contains("All quiet"))
         // Both shows the "?" beside the limits, as Agent status does.
         let lostBoth = resolve(input(codex: account(.codex, fiveHour: 20), items: ["codexFiveHour"], mode: .both,
@@ -112,7 +112,7 @@ struct MenuBarReadoutTests {
         #expect(lostBoth.symbolName == AggregateState.unknown.systemSymbolName)
         #expect(MenuBarHelpDescription.lines(lostBoth).first?.text == "Agent status: Vigil can’t tell what your agents are doing.")
         #expect(resolve(input(aggregate: .idle, counts: AttentionCounts(working: 0, waiting: 0, unknown: 0)))
-            .tooltip.hasPrefix("Vigil — All quiet"))
+            .tooltip.hasPrefix("Vigil · All quiet · keeping awake\n"))
     }
 
     // MARK: Thresholds
@@ -127,8 +127,8 @@ struct MenuBarReadoutTests {
         }
         let rounded = resolve(input(codex: account(.codex, fiveHour: 74.9), items: ["codexFiveHour"], show: .atLeast75))
         #expect(rounded.slots.isEmpty)
-        #expect(rounded.tooltip.contains("74.9% used"))
-        #expect(rounded.tooltip.contains("hidden below 75%"))
+        // The exact value, so 74.9 never reads as the 75 it is hidden below.
+        #expect(rounded.tooltip.contains("Codex 1 · 5h hidden below 75% (now 74.9%)"), Comment(rawValue: rounded.tooltip))
         let zero = resolve(input(codex: account(.codex, fiveHour: 0), items: ["codexFiveHour"], show: .always))
         #expect(zero.slots.map(\.valueText) == ["0%"])
     }
@@ -138,8 +138,11 @@ struct MenuBarReadoutTests {
         let failing = account(.codex, hasReading: false, failure: "Probe timed out")
         let result = resolve(input(codex: failing, items: ["codexFiveHour", "tightest"], mode: .status))
         #expect(result.slots.isEmpty)
-        #expect(result.tooltip.contains("Menu bar usage off (Status)"))
-        #expect(result.tooltip.contains("Probe timed out"))
+        #expect(result.tooltip == """
+            Vigil · 1 working · keeping awake
+            Menu bar usage off (Status) · click for limits
+            Codex 1 · unavailable · Probe timed out
+            """)
     }
 
     // MARK: Error conditions
@@ -150,8 +153,7 @@ struct MenuBarReadoutTests {
         let result = resolve(input(codex: codex, items: ["codexFiveHour"], show: .atLeast90))
         #expect(result.slots.count == 1)
         #expect(result.slots[0].valueText == "82%" && result.slots[0].degraded)
-        #expect(result.tooltip.contains("last known 82% used") && result.tooltip.contains("updated 18m ago"))
-        #expect(result.tooltip.contains("Probe timed out"))
+        #expect(result.tooltip.contains("Codex 1 · 5h last known 82% · 18m ago · Probe timed out"), Comment(rawValue: result.tooltip))
     }
 
     @Test("Failure without data is a dash, never 0%")
@@ -188,8 +190,7 @@ struct MenuBarReadoutTests {
         }
         let reading2 = MenuBarAccountInput(account: .codex2, availability: .present, isRefreshing: true)
         let tooltip = resolve(input(codex: checking, codex2: reading2, items: ["codexFiveHour", "codex2Weekly"])).tooltip
-        #expect(tooltip.contains("Codex 1:"))
-        #expect(tooltip.contains("Codex 2:"))
+        #expect(tooltip == "Vigil · 1 working · keeping awake\nCodex 1 · 5h reading\nCodex 2 · weekly reading")
     }
 
     // MARK: Retention
@@ -204,7 +205,7 @@ struct MenuBarReadoutTests {
         // Combined coverage still records the stale candidate.
         let combined = resolve(input(codex: codex, items: ["tightest"], show: .always))
         #expect(combined.slots.first?.degraded == true)
-        #expect(combined.tooltip.contains("coverage incomplete"))
+        #expect(combined.tooltip.contains("Codex 1 · highest: 5h 80% · coverage incomplete: weekly retained"), Comment(rawValue: combined.tooltip))
     }
 
     // MARK: Tightest
@@ -259,8 +260,11 @@ struct MenuBarReadoutTests {
                                    items: ["tightest"], show: .atLeast75))
         #expect(result.slots[0].identity == .window(.codex, .fiveHour))
         #expect(result.slots[0].degraded)
-        #expect(result.tooltip.contains("highest reported"))
-        #expect(result.tooltip.contains("coverage incomplete"))
+        #expect(result.tooltip == """
+            Vigil · 1 working · keeping awake
+            Codex 1 · highest: 5h last known 90% · 1m ago · stale
+            Codex 2 · highest: weekly hidden below 75% (now 50%)
+            """)
     }
 
     @Test("A failed account does not degrade or reveal a healthy peer below threshold")
@@ -268,9 +272,8 @@ struct MenuBarReadoutTests {
         let result = resolve(input(codex: account(.codex, hasReading: false, failure: "Probe timed out"),
                                    codex2: account(.codex2, weekly: 30), items: ["tightest"], show: .atLeast75))
         #expect(result.slots.map(\.valueText) == ["!"])
-        #expect(result.tooltip.contains("Codex 1 unavailable (Probe timed out)"))
-        #expect(result.tooltip.contains("Weekly hidden below 75%"))
-
+        #expect(result.tooltip.contains("\nCodex 1 · unavailable · Probe timed out\n"))
+        #expect(result.tooltip.hasSuffix("\nCodex 2 · highest: weekly hidden below 75% (now 30%)"))
     }
 
     @Test("No numeric candidates: account failure marker, startup ellipsis, absent accounts omitted")
@@ -286,7 +289,7 @@ struct MenuBarReadoutTests {
         #expect(starting.slots.map(\.valueText) == ["…", "…"])
         let noWindows = resolve(input(claude: account(.claude), items: ["tightest"]))
         #expect(noWindows.slots.isEmpty)
-        #expect(noWindows.tooltip.contains("no usage reported"))
+        #expect(noWindows.tooltip.hasSuffix("\nNo limits in the menu bar · click for limits\nClaude · no usage reported"))
     }
 
     // MARK: Selection
@@ -315,7 +318,7 @@ struct MenuBarReadoutTests {
         }
         let all = resolve(input(codex: codex, codex2: codex2, claude: claude, items: legacyAll))
         #expect(all.slots.count == 7)
-        #expect(all.tooltip.split(separator: "\n").count == 2 + 3 + 3)
+        #expect(all.tooltip.split(separator: "\n").count == 1 + 7, "header, then one line per drawn slot")
     }
 
     @Test("An unavailable pinned window never substitutes; missing is not 0% or failure")
@@ -323,7 +326,7 @@ struct MenuBarReadoutTests {
         let codex2 = account(.codex2, weekly: 90)
         let result = resolve(input(codex2: codex2, items: ["codex2FiveHour"], show: .always))
         #expect(result.slots.isEmpty)
-        #expect(result.tooltip.contains("5-hour not reported"))
+        #expect(result.tooltip.hasSuffix("\nCodex 2 · 5h not reported (weekly not substituted)"))
     }
 
     @Test("Exact opus id: absent then appears; other models never substitute")
@@ -331,10 +334,10 @@ struct MenuBarReadoutTests {
         let sonnet = account(.claude, models: [("sonnet", "Sonnet", 99), ("opus 4", "Opus 4", 98)])
         let absent = resolve(input(claude: sonnet, items: ["claudeOpusWeekly"]))
         #expect(absent.slots.isEmpty)
-        #expect(absent.tooltip.contains("not reported"))
+        #expect(absent.tooltip.hasSuffix("\nClaude · Opus weekly not reported"), Comment(rawValue: absent.tooltip))
         let present = account(.claude, models: [("sonnet", "Sonnet", 99), ("opus", "Opus", 40)])
         let slot = resolve(input(claude: present, items: ["claudeOpusWeekly"])).slots[0]
-        #expect(slot.valueText == "40%" && slot.modelName == "Opus")
+        #expect(slot.valueText == "40%" && slot.modelName == nil && slot.limitLabel == "Opus")
     }
 
     @Test("Explicit plus automatic on the same winner deduplicates, unioning degradation and width")
@@ -345,8 +348,7 @@ struct MenuBarReadoutTests {
         #expect(result.slots.count == 2)
         #expect(result.slots[1].selections == [MenuBarLimit(.codex2, .window(.fiveHour)), MenuBarLimit(.codex2, .highest)])
         #expect(!result.slots[1].degraded)
-        #expect(result.tooltip.contains("Highest used —"))
-        #expect(result.tooltip.contains("Codex 2: 5h 81% used"))
+        #expect(result.tooltip.hasSuffix("\nCodex 1 · highest: weekly last known 20% · 1m ago · stale\nCodex 2 · highest: 5h 81%"))
         let claude = account(.claude, models: [("opus", "Opus", 90)])
         let merged = resolve(input(claude: claude, items: ["claudeOpusWeekly", "tightest"])).slots
         #expect(merged.count == 1 && merged[0].windowField == .model)
@@ -374,7 +376,7 @@ struct MenuBarReadoutTests {
         #expect(marks.labels == .marksAndTags)
         let plain = resolve(input(codex: codex, codex2: codex2, claude: claude,
                                   items: ["codexFiveHour", "codex2FiveHour", "claudeWeekly"], labels: .plainText))
-        #expect(plain.slots.map(\.accountText) == ["codex", "codex2", "claude"])
+        #expect(plain.slots.map(\.accountText) == ["Codex", "Codex 2", "Claude"])
         #expect(plain.labels == .plainText)
         // Tags never renumber when only codex2 is set up.
         let only2 = resolve(input(codex2: codex2, items: ["tightest"]))
@@ -404,12 +406,16 @@ struct MenuBarReadoutTests {
         #expect(on.slots.map(\.tag) == ["1", nil, nil, "2", "2"])
         #expect(on.slots.map(\.valueText) == ["10%", "40%", "95%", "70%", "88%"])
         #expect(on.slots.allSatisfy { $0.provider == ($0.tag == "1" ? .codex : .claude) })
-        #expect(on.tooltip.contains("Claude 2 · Home: "))
-        #expect(on.tooltip.contains("Highest used — Claude 2 · Home Opus weekly"))
-        let claude2Line = on.tooltip.split(separator: "\n").first { $0.hasPrefix("Claude 2 · Home: ") }
-        #expect(claude2Line.map { !$0.contains("Banked") } == true)
+        #expect(on.tooltip == """
+            Vigil · All quiet
+            Codex 1 · 5h 10%
+            Claude · 5h 40%
+            Claude · highest: weekly 95%
+            Claude · Home · 5h 70%
+            Claude · Home · highest: Opus weekly 88%
+            """)
         let plain = resolve(make(claude2, labels: .plainText))
-        #expect(plain.slots.map(\.accountText) == ["codex", "claude", "claude", "claude2", "claude2"])
+        #expect(plain.slots.map(\.accountText) == ["Codex", "Claude", "Claude", "Claude 2", "Claude 2"])
 
         // Off: the default input and an explicit not-set-up account resolve identically.
         let off = resolve(make(nil))
@@ -457,7 +463,7 @@ struct MenuBarReadoutTests {
         let nickname = "🧑‍💻 Work"
         let codex2 = account(.codex2, fiveHour: 85, nickname: nickname)
         let result = resolve(input(codex2: codex2, items: ["codex2FiveHour"]))
-        #expect(result.tooltip.contains("Codex 2 · 🧑‍💻 Work"))
+        #expect(result.tooltip.contains("Codex · 🧑‍💻 Work"))
         let slot = result.slots[0]
         for text in [slot.accountText, slot.valueText, slot.tag ?? "", slot.modelName ?? ""] {
             #expect(!text.contains("Work"))
@@ -471,7 +477,19 @@ struct MenuBarReadoutTests {
         #expect(result.slots[0].modelName == nil && result.tooltip.contains("Evil Name X"))
         #expect(!result.tooltip.contains("\u{0007}"))
         #expect(result.tooltip.split(separator: "\n").allSatisfy { !$0.contains("\t") })
-        #expect(result.tooltip.split(separator: "\n").count == 4)
+        #expect(result.tooltip == "Vigil · 1 working · keeping awake\nClaude · highest: Evil Name X weekly 95%")
+    }
+
+    @Test("The tooltip has one line per menu bar item, left to right")
+    func tooltipNamesItems() {
+        let codex = account(.codex, fiveHour: 10, weekly: 70)
+        let result = resolve(input(codex: codex, items: ["codexFiveHour", "codexWeekly"]))
+        #expect(result.tooltip.split(separator: "\n").dropFirst() == ["Codex 1 · 5h 10%", "Codex 1 · weekly 70%"])
+        // A Highest used placeholder stands for the whole account: no 5h is claimed.
+        let highestOnly = resolve(input(codex: account(.codex, hasReading: false), items: ["tightest"]))
+        #expect(highestOnly.tooltip.split(separator: "\n").dropFirst() == ["Codex 1 · reading"], Comment(rawValue: highestOnly.tooltip))
+        let failed = resolve(input(codex: account(.codex, hasReading: false, failure: "Login required"), items: ["tightest"]))
+        #expect(failed.tooltip.split(separator: "\n").dropFirst() == ["Codex 1 · unavailable · Login required"])
     }
 
     // MARK: Numeric and reset edges
@@ -485,7 +503,8 @@ struct MenuBarReadoutTests {
             #expect(slot.valueText == text, "\(value)")
         }
         let overflow = resolve(input(codex: account(.codex, fiveHour: 1234), items: ["codexFiveHour"]))
-        #expect(overflow.tooltip.contains("1234% used"))
+        // The tooltip gives the whole value the bar clips.
+        #expect(overflow.tooltip.hasSuffix("\nCodex 1 · 5h 1234%"))
     }
 
     @Test("Non-finite or negative values fail closed without winning")
@@ -499,14 +518,14 @@ struct MenuBarReadoutTests {
         }
     }
 
-    @Test("Nil and expired resets keep usage unchanged and explain the reset")
+    @Test("Nil and expired resets keep usage unchanged; the short tooltip leaves resets to the panel")
     func resets() {
         let unknown = resolve(input(codex: account(.codex, fiveHour: 80), items: ["codexFiveHour"]))
         #expect(unknown.slots[0].valueText == "80%" && !unknown.slots[0].degraded)
-        #expect(unknown.tooltip.contains("5h 80% used"))
+        #expect(unknown.tooltip.hasSuffix("\nCodex 1 · 5h 80%"))
         let expired = resolve(input(codex: account(.codex, fiveHour: 80, reset: now.addingTimeInterval(-60)), items: ["codexFiveHour"]))
         #expect(expired.slots[0].valueText == "80%" && !expired.slots[0].degraded)
-        #expect(expired.tooltip.contains("5h 80% used"))
+        #expect(expired.tooltip.hasSuffix("\nCodex 1 · 5h 80%"))
         let future = resolve(input(codex: account(.codex, fiveHour: 80, reset: now.addingTimeInterval(7_200)), items: ["codexFiveHour"]))
         #expect(future.slots[0].valueText == "80%")
     }
@@ -609,7 +628,8 @@ struct MenuBarAdapterTests {
             #expect(!everything.contains(secret), "\(secret)")
         }
         #expect(input.codex.bankedResets?.count == 3)
-        #expect(presentation.tooltip.contains("3 banked resets"))
+        // The short tooltip names accounts by their menu bar names and leaves resets to the panel.
+        #expect(!presentation.tooltip.contains("banked") && presentation.tooltip.contains("\nCodex 1 · "))
         #expect(input.codex.source == "Codex app-server, version 0.155.0INJECT")
         #expect(presentation.slots.contains { $0.identity == .window(.claude, .model("opus")) })
         codex.stop()
@@ -719,7 +739,7 @@ extension MenuBarReadoutTests {
                 #expect(failed.slots.first?.identity == .window(.codex, .fiveHour))
                 #expect(resolve(input(items: ["tightest"], show: show)).slots.isEmpty)
                 let missing = resolve(input(codex2: account(.codex2, weekly: 90), items: ["codex2FiveHour"], show: show))
-                #expect(missing.slots.isEmpty && missing.tooltip.contains("5-hour not reported"))
+                #expect(missing.slots.isEmpty && missing.tooltip.contains("\nCodex 2 · 5h not reported (weekly not substituted)"))
             }
         }
     }
@@ -733,7 +753,7 @@ extension MenuBarReadoutTests {
         #expect(MenuBarMode(rawValue: "usage") != nil)
         let result = resolve(input(claude: account(.claude, fiveHour: 0, weekly: 18,
             models: [("spark", "Spark", 72)]), items: ["tightest"]))
-        #expect(result.tooltip.contains("Highest used — Claude Spark weekly: 72% used"))
+        #expect(result.tooltip.hasSuffix("\nClaude · highest: Spark weekly 72%"))
         #expect(!result.tooltip.contains("not set up"))
     }
 }
@@ -778,7 +798,7 @@ extension MenuBarReadoutTests {
             #expect(winner?.kind == .model("spark") && winner?.percent == 72)
             #expect(p.slots.first?.identity == .window(.claude, .model("spark")))
             #expect(p.slots.first?.modelName == nil)
-            #expect(p.tooltip.contains("Spark weekly: \(stale ? "last known " : "")72% used"))
+            #expect(p.tooltip.hasSuffix(stale ? "\nClaude · highest: Spark weekly last known 72% · 1m ago · stale" : "\nClaude · highest: Spark weekly 72%"))
         }
         var retained = account(.claude, weekly: 72, models: [("spark", "Spark", 72)])
         retained.windows[0].window = window(72, age: 120)
@@ -814,6 +834,16 @@ struct MenuBarLimitTests {
             #expect(MenuBarLimit.migrate(bad) == MenuBarLimit.defaultSelection)
         }
         #expect(MenuBarLimit.defaultSelection.keys.map(\.rawValue).sorted() == ["claude:fiveHour", "codex2:fiveHour", "codex:fiveHour"])
+    }
+
+    @Test("devin:weekly round-trips as a menu-bar limit")
+    func devinWeekly() {
+        let weekly = MenuBarLimit(.devin, .window(.weekly))
+        #expect(weekly.rawValue == "devin:weekly" && limit("devin:weekly") == weekly)
+        #expect(MenuBarLimit(rawValue: "devin:highest") == MenuBarLimit(.devin, .highest))
+        #expect(MenuBarLimit(rawValue: "devin:bucket:gemini-5h") == nil)
+        #expect(MenuBarLimit.load(["devin:weekly": "atLeast75"]) == [weekly: .atLeast75])
+        #expect(MenuBarLimit(.antigravity, .highest) < weekly)
     }
 
     @Test("Stored entries are checked one by one; a present key wins, even empty")
@@ -865,8 +895,8 @@ struct MenuBarLimitTests {
         let ninety = resolve(off, claude: claude, limits: highest, also: .atLeast90)
         #expect(ninety.slots.map(\.identity) == [.window(.claude, .weekly), .window(.claude, .model("opus"))])
         #expect(ninety.slots.map(\.valueText) == ["95%", "92%"])
-        #expect(ninety.slots.allSatisfy { $0.modelName == nil && $0.selections == [limit("claude:highest")] })
-        #expect(ninety.tooltip.contains("Also shown (others at 90% or more) — Claude Opus weekly: 92% used"))
+        #expect(ninety.slots.map(\.modelName) == [nil, "Opus"] && ninety.slots.allSatisfy { $0.selections == [limit("claude:highest")] })
+        #expect(ninety.tooltip == "Vigil · All quiet\nClaude · highest: weekly 95%\nClaude · Opus weekly 92%")
         // Window order, not winner first; the 90.0 boundary counts, 89.9 does not.
         let hot = account(.claude, fiveHour: 90, weekly: 95, models: [("opus", "Opus", 89.9)])
         #expect(resolve(off, claude: hot, limits: highest, also: .atLeast90).slots.map(\.identity)
@@ -892,7 +922,7 @@ struct MenuBarLimitTests {
         let claude = account(.claude, fiveHour: 40, weekly: 60, models: [("opus", "Opus", 92)])
         let explicit = resolve(off, claude: claude, limits: [limit("claude:fiveHour"): nil, limit("claude:weekly"): nil,
                                                              limit("claude:model:opus"): nil])
-        #expect(explicit.slots.map(\.markKind) == [.fiveHour, .weekly, nil])
+        #expect(explicit.slots.map(\.markKind) == [.fiveHour, .weekly, .weekly])
         let winner = resolve(off, claude: claude, limits: [limit("claude:highest"): nil])
         #expect(winner.slots.map(\.identity) == [.window(.claude, .model("opus"))])
         #expect(winner.slots.map(\.markKind) == [.weekly])
@@ -936,7 +966,7 @@ struct MenuBarLimitTests {
             let p = resolve(account(.codex, fiveHour: value, weekly: 10),
                             limits: [limit("codex:fiveHour"): .atLeast75, limit("codex:weekly"): nil])
             #expect(p.slots.map(\.identity) == (shown ? [.window(.codex, .fiveHour), .window(.codex, .weekly)] : [.window(.codex, .weekly)]))
-            #expect(p.tooltip.contains("5-hour hidden below 75%") == !shown)
+            #expect(p.tooltip.contains("Codex 1 · 5h hidden below 75% (now 74.9%)") == !shown)
         }
         let byDefault = resolve(account(.codex, fiveHour: 60), limits: [limit("codex:fiveHour"): nil], show: .atLeast75)
         #expect(byDefault.slots.isEmpty)
@@ -1048,7 +1078,7 @@ struct MenuBarHelpDescriptionTests {
 
         let model = with(input(claude: account(.claude, models: [("fable", "Fable", 55)]), aggregate: .idle),
                          [MenuBarLimit(.claude, .window(.model("fable"))): nil])
-        #expect(texts(model).first == "Claude: 55% of its Fable weekly limit used.")
+        #expect(texts(model).first == "Claude: 55% of its Fable weekly limit used. The small calendar means weekly.")
     }
 
     @Test("Highest used follows the formatter: ties, retained values, explicit winners, placeholders, incomplete coverage")
@@ -1115,7 +1145,7 @@ extension MenuBarReadoutTests {
                     #expect(p.tooltip == baseline.tooltip)
                     #expect(p.accessibilityValue == baseline.accessibilityValue)
                     #expect(p.markerPosition == position)
-                    #expect(p.slots.map { p.limitMarker(for: $0) } == [five ? .fiveHour : nil, weekly ? .weekly : nil, nil])
+                    #expect(p.slots.map { p.limitMarker(for: $0) } == [five ? .fiveHour : nil, weekly ? .weekly : nil, weekly ? .weekly : nil])
                     let lines = MenuBarHelpDescription.lines(p).map(\.text).joined()
                     #expect(lines.contains("The small clock means 5-hour.") == five)
                     #expect(lines.contains("The small calendar means weekly.") == weekly)
@@ -1179,5 +1209,295 @@ extension MenuBarReadoutTests {
             #expect(placeholder.slots.count == 1)
             #expect(placeholder.slots.allSatisfy { placeholder.limitMarker(for: $0) == nil })
         }
+    }
+}
+
+@MainActor
+@Suite("Named window modes")
+struct NamedWindowModeTests {
+    private func makeInput(_ windows: [MenuBarWindowInput], account: AccountRef = .antigravity) -> MenuBarInput {
+        var value = input(mode: .usage)
+        let source = MenuBarAccountInput(account: account, receivedAt: now.addingTimeInterval(-60), windows: windows)
+        if account == .antigravity { value.antigravity = source } else { value.claude = source }
+        value.preferences.limits = Dictionary(uniqueKeysWithValues: windows.map { (MenuBarLimit(account, .window($0.kind)), nil as MenuBarShowUsage?) })
+        return value
+    }
+    @Test func collisionsMarkersRulesAndSemantics() {
+        let windows: [MenuBarWindowInput] = [
+            .init(kind: .bucket("gemini-5h"), name: "Gemini · 5 hours", window: window(40, minutes: 300)),
+            .init(kind: .bucket("gemini-weekly"), name: "Gemini · weekly", window: window(80, minutes: 10080)),
+            .init(kind: .bucket("gemini-argon-x"), name: "Argon · weekly", window: window(90, minutes: 10080))]
+        var value = makeInput(windows)
+        value.preferences.fiveHourMarker = true
+        value.preferences.weeklyMarker = true
+        for labels in MenuBarLabelStyle.allCases {
+            value.preferences.labels = labels
+            let p = resolve(value)
+            #expect(p.slots.map(\.modelName) == [nil, "Argon", "Gemini"])
+            #expect(p.slots.allSatisfy { $0.limitLabel?.contains(" · ") == true })
+            value.preferences.windowNames = .never
+            let hidden = resolve(value)
+            #expect(hidden.slots.allSatisfy { $0.modelName == nil })
+            #expect(hidden.tooltip == p.tooltip && hidden.accessibilityValue == p.accessibilityValue)
+            #expect(MenuBarHelpDescription.lines(hidden).map(\.text).joined().contains("Argon · weekly"))
+            var stripped = p
+            for i in stripped.slots.indices { stripped.slots[i].modelName = nil }
+            #expect(MenuBarImageRenderer.length(for: hidden) == MenuBarImageRenderer.length(for: stripped))
+            #expect(MenuBarImageRenderer.image(for: hidden, height: 22).tiffRepresentation == MenuBarImageRenderer.image(for: stripped, height: 22).tiffRepresentation)
+            value.preferences.windowNames = .whenAmbiguous
+        }
+        value.preferences.weeklyMarker = false
+        value.preferences.fiveHourMarker = false
+        #expect(resolve(value).slots.allSatisfy { $0.modelName != nil })
+        value.preferences.showUsage = .atLeast90
+        #expect(resolve(value).slots.map(\.modelName) == [nil])
+        value.preferences.showUsage = .always
+        value.preferences.limits = [.init(.antigravity, .highest): nil, .init(.antigravity, .window(.bucket("gemini-argon-x"))): nil]
+        #expect(resolve(value).slots.count == 1 && resolve(value).slots.first?.modelName == nil)
+        value.preferences.highestAlso = .atLeast75
+        #expect(resolve(value).slots.count == 2 && resolve(value).slots.allSatisfy { $0.modelName != nil })
+    }
+    @Test func fableAccountsDashAndMarkerScope() {
+        var value = makeInput([.init(kind: .model("fable"), name: "Fable", window: window(90, minutes: 10080))], account: .claude)
+        value.claude2 = MenuBarAccountInput(account: .claude2, receivedAt: now, windows: value.claude.windows)
+        value.preferences.limits.updateValue(nil, forKey: .init(.claude2, .window(.model("fable"))))
+        #expect(resolve(value).slots.map(\.modelName) == [nil, nil])
+        #expect(resolve(value).slots.map(\.tag) == [nil, "2"])
+        value.preferences.limits.updateValue(nil, forKey: .init(.claude, .window(.weekly)))
+        value.claude.windows.append(.init(kind: .weekly, window: window(50, minutes: 10080)))
+        #expect(resolve(value).slots.first { $0.limitLabel == "Fable" }?.modelName == "Fable")
+        value.preferences.markerScope = .ownRule
+        value.preferences.limits[.init(.claude, .window(.model("fable")))] = .atLeast75
+        // Only Fable has a marker, so the two Claude slots are distinct.
+        #expect(resolve(value).slots.allSatisfy { $0.modelName == nil })
+        value = makeInput([])
+        value.preferences.limits = [.init(.antigravity, .window(.bucket("gemini-5h"))): nil]
+        value.preferences.windowNames = .never
+        let dash = resolve(value)
+        #expect(dash.slots.first?.limitLabel == "Gemini · Window unknown")
+        #expect(MenuBarHelpDescription.lines(dash).map(\.text).joined().contains("Gemini · Window unknown"))
+        #expect(MenuBarLimit(.antigravity, .window(.bucket("gemini-5h"))).menuLabel() == "Gemini · Window unknown")
+        value.claude = MenuBarAccountInput(account: .claude, failure: "Fixture")
+        value.preferences.limits = [.init(.claude, .window(.model("fable"))): nil]
+        #expect(resolve(value).slots.first?.limitLabel == "Fable")
+        #expect(MenuBarHelpDescription.lines(resolve(value)).map(\.text).joined().contains("Fable weekly"))
+    }
+    @Test func persistedModeAndPresenterRedraw() async {
+        let f = ClarityFixture(); defer { f.stop() }
+        let storage = ClarityStorage.upgraded()
+        let settings = SettingsStore(storage: storage, threadStore: f.threads, codexStore: f.codex, claudeStore: f.claude)
+        #expect(settings.menuBarWindowNames == .whenAmbiguous)
+        settings.menuBarMode = .usage
+        f.claude.setEnabled(true)
+        f.claude.seedForPreview(.init(fiveHour: .notReported, weekly: .value(window(50, minutes: 10080)), modelScoped: [.init(id: "fable", displayName: "Fable", window: window(80, minutes: 10080))], legacyModels: [:], account: ClaudeAccountInfo(), subscriptionType: nil, receivedAt: now, claudeVersion: nil))
+        settings.menuBarLimits = [.init(.claude, .window(.weekly)): nil, .init(.claude, .window(.model("fable"))): nil]
+        let presenter = MenuBarPresenter(threads: f.threads, codex: f.codex, claude: f.claude, settings: settings, now: { now }, scheduleTick: false)
+        presenter.start(); defer { presenter.stop() }
+        func waitUntil(_ condition: () -> Bool) async {
+            let deadline = ContinuousClock.now + .seconds(2)
+            while !condition(), ContinuousClock.now < deadline {
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+        }
+        await waitUntil { presenter.presentation.slots.contains { $0.modelName == "Fable" } }
+        #expect(presenter.presentation.slots.contains { $0.modelName == "Fable" })
+        settings.menuBarWindowNames = .never
+        await waitUntil { presenter.presentation.slots.allSatisfy { $0.modelName == nil } }
+        #expect(presenter.presentation.slots.allSatisfy { $0.modelName == nil })
+        let reloaded = SettingsStore(storage: storage, threadStore: f.threads, codexStore: f.codex, claudeStore: f.claude)
+        #expect(reloaded.menuBarWindowNames == .never && reloaded.menuBarLimits == settings.menuBarLimits)
+        #expect(SettingsStore.Key.all.contains("menuBarWindowNames"))
+        storage.values["menuBarWindowNames"] = "invalid"
+        let invalid = SettingsStore(storage: storage, threadStore: f.threads, codexStore: f.codex, claudeStore: f.claude)
+        #expect(invalid.menuBarWindowNames == .whenAmbiguous)
+    }
+}
+
+// MARK: - Short tooltip (2026-11-05)
+
+@Suite("Menu bar short tooltip")
+struct MenuBarShortTooltipTests {
+    private func argon(_ percent: Double, age: TimeInterval = 60, stale: Bool = false) -> MenuBarAccountInput {
+        MenuBarAccountInput(account: .antigravity, accountStale: stale, age: age, receivedAt: now.addingTimeInterval(-age), windows: [
+            MenuBarWindowInput(kind: .bucket("gemini-argon-weekly"), name: "Argon · weekly", window: window(percent, age: age, minutes: 10_080)),
+        ])
+    }
+
+    private func make(
+        codex: MenuBarAccountInput = notSetUp(.codex), codex2: MenuBarAccountInput = notSetUp(.codex2),
+        claude: MenuBarAccountInput = notSetUp(.claude), claude2: MenuBarAccountInput? = nil, antigravity: MenuBarAccountInput? = nil,
+        devin: MenuBarAccountInput? = nil,
+        limits: [String], mode: MenuBarMode = .both, awake: MenuBarAwake? = .keeping, health: MenuBarThreadHealth = .healthy
+    ) -> MenuBarPresentation {
+        resolve(MenuBarInput(
+            aggregate: .working, counts: AttentionCounts(working: 2, waiting: 0, unknown: 0), health: health, awake: awake,
+            codex: codex, codex2: codex2, claude: claude, claude2: claude2, antigravity: antigravity, devin: devin,
+            preferences: MenuBarPreferences(mode: mode, limits: Dictionary(uniqueKeysWithValues: limits.map { (MenuBarLimit(rawValue: $0)!, nil) })),
+            now: now))
+    }
+
+    private let everyAccount = ["codex:fiveHour", "codex2:weekly", "claude:fiveHour", "claude2:fiveHour", "antigravity:bucket:gemini-argon-weekly"]
+
+    @Test("One line per drawn item, left to right, with the awake state in the header; VoiceOver reads the same lines")
+    func normalExample() {
+        let p = make(codex: account(.codex, fiveHour: 9, weekly: 40), codex2: account(.codex2, fiveHour: 10, weekly: 93),
+                     claude: account(.claude, fiveHour: 1, weekly: 30), claude2: account(.claude2, fiveHour: 4),
+                     antigravity: argon(99.4), limits: everyAccount)
+        let expected = [
+            "Vigil · 2 working · keeping awake",
+            "Codex 1 · 5h 9%",
+            "Codex 2 · weekly 93%",
+            "Claude · 5h 1%",
+            "Claude 2 · 5h 4%",
+            "Antigravity · Argon weekly 99%",
+        ]
+        #expect(p.tooltip == expected.joined(separator: "\n"))
+        #expect(p.accessibilityValue == expected.joined(separator: ". "))
+        // Limits not in the menu bar, ages of fresh readings and sources stay out.
+        for absent in ["40%", "ago", "app-server", "banked", "@"] { #expect(!p.tooltip.contains(absent), "\(absent)") }
+    }
+
+    @Test("Awake header: keeping awake, nothing when not keeping, an assertion failure on its own line; T3 wording kept")
+    func awakeHeader() {
+        let codex = account(.codex, fiveHour: 9)
+        #expect(make(codex: codex, limits: ["codex:fiveHour"], awake: .notKeeping).tooltip == "Vigil · 2 working\nCodex 1 · 5h 9%")
+        #expect(make(codex: codex, limits: ["codex:fiveHour"], awake: nil).tooltip == "Vigil · 2 working\nCodex 1 · 5h 9%")
+        let failed = make(codex: codex, limits: ["codex:fiveHour"], awake: .failed("Could not hold the Mac awake (IOKit error 5)"))
+        #expect(failed.tooltip == "Vigil · 2 working\nCould not hold the Mac awake (IOKit error 5)\nCodex 1 · 5h 9%")
+        #expect(make(codex: codex, limits: ["codex:fiveHour"], health: .notFound).tooltip.hasPrefix("Vigil · T3 not found · keeping awake\n"))
+    }
+
+    @Test("Problems only: a stale item says last known, age and reason; off-bar accounts appear only when failing or stale")
+    func problems() {
+        let p = make(codex: account(.codex, fiveHour: 9),
+                     codex2: account(.codex2, weekly: 93, age: 18 * 60, failure: "Probe timed out"),
+                     claude: account(.claude, fiveHour: 50),
+                     claude2: account(.claude2, fiveHour: 20, weekly: 61, age: 25 * 60, stale: true),
+                     antigravity: MenuBarAccountInput(account: .antigravity, availability: .present, failure: "Login required"),
+                     limits: ["codex:fiveHour", "codex2:weekly"])
+        #expect(p.tooltip == """
+            Vigil · 2 working · keeping awake
+            Codex 1 · 5h 9%
+            Codex 2 · weekly last known 93% · 18m ago · Probe timed out
+            Claude 2 · weekly last known 61% · 25m ago · stale
+            Antigravity · unavailable · Login required
+            """)
+        // A fresh or still-reading account outside the menu bar gets no line.
+        let quiet = make(codex: account(.codex, fiveHour: 9), claude: account(.claude, fiveHour: 50),
+                         claude2: MenuBarAccountInput(account: .claude2, availability: .checking), limits: ["codex:fiveHour"])
+        #expect(quiet.tooltip == "Vigil · 2 working · keeping awake\nCodex 1 · 5h 9%")
+    }
+
+    @Test("A retained window reads last known with its age even in a fresh account")
+    func retainedWindow() {
+        var codex = account(.codex, fiveHour: 80, age: 30)
+        codex.windows.append(MenuBarWindowInput(kind: .weekly, window: window(40, age: 3_000, minutes: 10_080)))
+        let p = make(codex: codex, limits: ["codex:weekly"])
+        #expect(p.tooltip.hasSuffix("\nCodex 1 · weekly last known 40% · 50m ago · retained"))
+    }
+
+    @Test("Status mode says usage is off, then lists only account problems")
+    func statusMode() {
+        let p = make(codex: account(.codex, fiveHour: 9), codex2: account(.codex2, weekly: 93, stale: true),
+                     claude: account(.claude, hasReading: false, failure: "Login required"),
+                     limits: ["codex:fiveHour", "codex2:fiveHour"], mode: .status)
+        #expect(p.slots.isEmpty)
+        #expect(p.tooltip == """
+            Vigil · 2 working · keeping awake
+            Menu bar usage off (Status) · click for limits
+            Codex 2 · weekly last known 93% · 1m ago · stale
+            Claude · unavailable · Login required
+            """)
+    }
+
+    @Test("Nothing drawn in Usage mode says so; a hidden item names its threshold and value")
+    func nothingDrawn() {
+        let codex = account(.codex, fiveHour: 12)
+        let p = resolve(MenuBarInput(aggregate: .idle, counts: AttentionCounts(working: 0, waiting: 0, unknown: 0), awake: .notKeeping,
+                                     codex: codex, codex2: notSetUp(.codex2), claude: notSetUp(.claude),
+                                     preferences: MenuBarPreferences(mode: .usage, limits: [MenuBarLimit(.codex, .window(.fiveHour)): nil], showUsage: .atLeast75),
+                                     now: now))
+        #expect(p.tooltip == "Vigil · All quiet\nNo limits in the menu bar · click for limits\nCodex 1 · 5h hidden below 75% (now 12%)")
+    }
+
+    @Test("Two accounts never print the same name: clashing nicknames fall back to menu bar names")
+    func uniqueNames() {
+        let limits = ["codex:fiveHour", "codex2:fiveHour", "claude:fiveHour", "claude2:fiveHour"]
+        func lines(_ codexNick: String?, _ codex2Nick: String?, _ claudeNick: String?, _ claude2Nick: String?) -> [String] {
+            make(codex: account(.codex, fiveHour: 1, nickname: codexNick), codex2: account(.codex2, fiveHour: 2, nickname: codex2Nick),
+                 claude: account(.claude, fiveHour: 3, nickname: claudeNick), claude2: account(.claude2, fiveHour: 4, nickname: claude2Nick),
+                 limits: limits).tooltip.split(separator: "\n").dropFirst().map { String($0.prefix { $0 != "·" } + "·") }
+        }
+        #expect(lines(nil, nil, nil, nil) == ["Codex 1 ·", "Codex 2 ·", "Claude ·", "Claude 2 ·"])
+        // Distinct nicknames are used.
+        #expect(make(codex: account(.codex, fiveHour: 1, nickname: "Home"), limits: ["codex:fiveHour"]).tooltip.hasSuffix("\nCodex · Home · 5h 1%"))
+        // The same nickname twice, even in another case, uses the menu bar names.
+        #expect(lines("Work", "work", nil, nil) == ["Codex 1 ·", "Codex 2 ·", "Claude ·", "Claude 2 ·"])
+        // A nickname spelling another account's menu bar name gives way.
+        #expect(lines("Codex 2", nil, nil, "Claude") == ["Codex 1 ·", "Codex 2 ·", "Claude ·", "Claude 2 ·"])
+        let mixed = make(codex: account(.codex, fiveHour: 1, nickname: "Codex 2"), codex2: account(.codex2, fiveHour: 2),
+                         claude: account(.claude, fiveHour: 3, nickname: "Home"), limits: limits).tooltip
+        #expect(mixed.contains("\nCodex 1 · 5h 1%\nCodex 2 · 5h 2%\nClaude · Home · 5h 3%"), Comment(rawValue: mixed))
+    }
+
+    @Test("Highest used names itself, keeps its coverage note, and its placeholder claims no limit")
+    func highestUsed() {
+        var codex = account(.codex, fiveHour: 20, weekly: 71)
+        codex.windows.append(MenuBarWindowInput(kind: .model("spark"), name: "Spark", window: window(.nan, minutes: 10_080)))
+        #expect(make(codex: codex, limits: ["codex:highest"]).tooltip.hasSuffix("\nCodex 1 · highest: weekly 71% · coverage incomplete: Spark weekly invalid value"))
+        #expect(make(codex: MenuBarAccountInput(account: .codex, availability: .checking), limits: ["codex:highest"]).tooltip.hasSuffix("\nCodex 1 · reading"))
+        let failed = make(codex: account(.codex, hasReading: false, failure: "Login required"), limits: ["codex:highest"])
+        #expect(failed.tooltip.hasSuffix("\nCodex 1 · unavailable · Login required"))
+        #expect(!failed.tooltip.contains("5h"))
+    }
+
+    @Test("A selected 5h that isn't reported says weekly is not substituted; an unavailable item gives its reason")
+    func missingAndUnavailable() {
+        let p = make(codex2: account(.codex2, weekly: 90), limits: ["codex2:fiveHour"])
+        #expect(p.tooltip.hasSuffix("\nNo limits in the menu bar · click for limits\nCodex 2 · 5h not reported (weekly not substituted)"))
+        #expect(!p.tooltip.contains("90%"))
+        let failed = make(codex: account(.codex, hasReading: false, failure: "Login required"), limits: ["codex:fiveHour"])
+        #expect(failed.tooltip.hasSuffix("\nCodex 1 · 5h unavailable · Login required"))
+        let missingBucket = make(antigravity: argon(50), limits: ["antigravity:bucket:gemini-5h"])
+        #expect(missingBucket.tooltip.hasSuffix("\nAntigravity · Gemini (window unknown) unavailable · not reported"), Comment(rawValue: missingBucket.tooltip))
+    }
+}
+
+extension MenuBarShortTooltipTests {
+    private func devin(_ percent: Double?, age: TimeInterval = 60, stale: Bool = false, missingWindowReason: String? = nil) -> MenuBarAccountInput {
+        MenuBarAccountInput(account: .devin, accountStale: stale, age: age, receivedAt: now.addingTimeInterval(-age),
+                            windows: percent.map { [MenuBarWindowInput(kind: .weekly, window: window($0, age: age, minutes: 10_080))] } ?? [],
+                            missingWindowReason: missingWindowReason)
+    }
+
+    @Test("The Devin weekly slot draws used %, dims when last known, and names Devin in the tooltip")
+    func devinWeekly() throws {
+        let fresh = make(devin: devin(13), limits: ["devin:weekly"])
+        let slot = try #require(fresh.slots.first)
+        #expect(fresh.slots.count == 1 && slot.identity == .window(.devin, .weekly) && slot.provider == .devin)
+        #expect(slot.percent == 13 && slot.valueText == "13%" && !slot.degraded)
+        #expect(fresh.tooltip == "Vigil · 2 working · keeping awake\nDevin · weekly 13% · 1m ago")
+
+        let stale = make(devin: devin(13, age: 3 * 3_600, stale: true), limits: ["devin:weekly"])
+        #expect(stale.slots.first?.degraded == true && stale.slots.first?.percent == 13)
+        #expect(stale.tooltip == "Vigil · 2 working · keeping awake\nDevin · weekly last known 13% · 3h ago · stale")
+    }
+
+    @Test("After a reset since the reading, a selected Devin slot is hidden with its reset-since reason and no duplicate problem line")
+    func devinSpent() {
+        let reason = "weekly reset since last reading"
+        for stale in [false, true] {
+            let p = make(codex: account(.codex, fiveHour: 9), devin: devin(nil, age: stale ? 7_800 : 300, stale: stale, missingWindowReason: reason),
+                         limits: ["codex:fiveHour", "devin:weekly"])
+            #expect(!p.slots.contains { $0.provider == .devin })
+            let age = stale ? "2h ago" : "5m ago"
+            #expect(p.tooltip == "Vigil · 2 working · keeping awake\nCodex 1 · 5h 9%\nDevin · weekly reset since last reading · \(age)", Comment(rawValue: p.tooltip))
+            for absent in ["not reported", "no usage reported", "unavailable"] { #expect(!p.tooltip.contains(absent), "\(absent)") }
+        }
+        // Without a reason a missing weekly window keeps the generic wording.
+        var missing = devin(nil, age: 300)
+        missing.failure = "Devin usage format not recognized"
+        let generic = make(codex: account(.codex, fiveHour: 9), devin: missing, limits: ["codex:fiveHour", "devin:weekly"])
+        #expect(generic.tooltip.hasSuffix("\nDevin · weekly not reported · 5m ago · Devin usage format not recognized"), Comment(rawValue: generic.tooltip))
     }
 }

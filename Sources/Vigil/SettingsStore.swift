@@ -1,3 +1,4 @@
+import VigilCLICore
 import Combine
 import Foundation
 import CoreFoundation
@@ -43,6 +44,7 @@ public final class SettingsStore: ObservableObject {
         static let menuBarUsageItems = "menuBarUsageItems"
         static let menuBarLimits = "menuBarLimits"
         static let menuBarShowUsage = "menuBarShowUsage"
+        static let menuBarWindowNames = "menuBarWindowNames"
         static let menuBarLabels = "menuBarLabels"
         static let menuBarWaitingCount = "menuBarWaitingCount"
         static let menuBarFiveHourMarker = "menuBarFiveHourMarker"
@@ -54,6 +56,7 @@ public final class SettingsStore: ObservableObject {
         static let closedLidProtection = "closedLidProtection"
         static let sleepOnLidClosedRelease = "sleepOnLidClosedRelease"
         static let sleepWhenAgentsFinish = "sleepWhenAgentsFinish"
+        static let sleepWhenHoldEnds = "sleepWhenHoldEnds"
         static let cliResetWithoutAsking = "cliResetWithoutAsking"
         static let agentSleep = "agentSleepEnabled"
         static let notificationsEnabled = "notificationsEnabled"
@@ -84,24 +87,60 @@ public final class SettingsStore: ObservableObject {
         /// SU1: 0 while the setup assistant is pending, 1 once finished or skipped.
         static let setupVersion = "setupVersion"
 
+        static let antigravityEnabled = "antigravityEnabled"
+        static let antigravityShowGeminiBuckets = "antigravityShowGeminiBuckets"
+        static let antigravityShowArgonBuckets = "antigravityShowArgonBuckets"
+        static let antigravityShowOtherBuckets = "antigravityShowOtherBuckets"
+        static let antigravityShowSharedBuckets = "antigravityShowSharedBuckets"
+        static let devinEnabled = "devinEnabled"
+        static let holdPresets = "holdPresets"
+
         static let all: [String] = [
             panelShortcut, pollInterval, waitingGrace, afterAgentsStop, unknownRetry,
             batteryThreshold, usageCadence, lowBatteryMode, lowBatteryPollInterval, lowBatteryUsageCadence,
             lowBatteryGraceCap, accountNicknames, menuBarCodexMarker, menuBarAccountBadges, menuBarMode,
-            menuBarUsageItems, menuBarLimits, menuBarShowUsage, menuBarLabels, menuBarWaitingCount,
+            menuBarUsageItems, menuBarLimits, menuBarShowUsage, menuBarWindowNames, menuBarLabels, menuBarWaitingCount,
             menuBarFiveHourMarker, menuBarWeeklyMarker, menuBarMarkerPosition, menuBarMarkerScope, menuBarHighestAlso, manualHoldsHonorCutoff,
-            closedLidProtection, sleepOnLidClosedRelease, sleepWhenAgentsFinish, agentSleep, cliResetWithoutAsking, notificationsEnabled,
+            closedLidProtection, sleepOnLidClosedRelease, sleepWhenAgentsFinish, sleepWhenHoldEnds, agentSleep, cliResetWithoutAsking, notificationsEnabled,
             notifyNeedsYou, notifyUsageHigh, notifyUsageThreshold, notifyUsageReset, notifyHoldEnding,
             notifyResetExpiry, accountDefaultsVersion, codexEnabled, claudeEnabled, claude2Enabled,
             claude2ConfigDirectory, codex2Enabled, codex2ConfigDirectory, notifyHoldEndedAwake, notifyProviderIncident,
-            keepUsageHistory, notifiedResetExpiries, setupVersion,
-            "timedHoldPresets", "claudeModelLimits", "menuBarTightestScope",
+            keepUsageHistory, notifiedResetExpiries, setupVersion, antigravityEnabled, antigravityShowOtherBuckets, antigravityShowArgonBuckets, antigravityShowGeminiBuckets, antigravityShowSharedBuckets,
+            devinEnabled, holdPresets, "timedHoldPresets", "claudeModelLimits", "menuBarTightestScope",
         ]
     }
 
-    /// The fixed timed holds. A saved `timedHoldPresets` or `claudeModelLimits` from older
-    /// builds is no longer read and is never removed.
-    public static let defaultTimedHoldPresets = [15, 30, 60, 120]
+    /// The keep-awake menu's timed choices until the user edits them. A saved `timedHoldPresets`
+    /// or `claudeModelLimits` from older builds is no longer read and is never removed.
+    public static let defaultHoldPresets: [RightNowHold] = [.timed(30 * 60), .timed(60 * 60)]
+    public static let maxHoldPresets = 8
+
+    /// The keep-awake menu's timed choices: durations and clock times, kept unique and in menu order.
+    @Published public private(set) var holdPresets: [RightNowHold] {
+        didSet { storage.set(holdPresets.compactMap(\.stored), forKey: Key.holdPresets) }
+    }
+
+    public func canAdd(holdPreset preset: RightNowHold) -> Bool {
+        preset.stored != nil && !holdPresets.contains(preset) && holdPresets.count < Self.maxHoldPresets
+    }
+
+    public func add(holdPreset preset: RightNowHold) {
+        guard canAdd(holdPreset: preset) else { return }
+        holdPresets = (holdPresets + [preset]).sorted { $0.presetOrder < $1.presetOrder }
+    }
+
+    public func remove(holdPreset preset: RightNowHold) {
+        holdPresets.removeAll { $0 == preset }
+    }
+
+    static func loadHoldPresets(_ value: Any?) -> [RightNowHold] {
+        guard let saved = value as? [Any] else { return defaultHoldPresets }
+        var presets: [RightNowHold] = []
+        for case let text as String in saved {
+            if let preset = RightNowHold(stored: text), !presets.contains(preset) { presets.append(preset) }
+        }
+        return Array(presets.sorted { $0.presetOrder < $1.presetOrder }.prefix(maxHoldPresets))
+    }
 
     @Published public var cliResetWithoutAsking: Bool {
         didSet { storage.set(cliResetWithoutAsking, forKey: Key.cliResetWithoutAsking) }
@@ -153,6 +192,13 @@ public final class SettingsStore: ObservableObject {
             storage.set(sleepWhenAgentsFinish, forKey: Key.sleepWhenAgentsFinish)
         }
     }
+    /// PS1a: off by default; sleep when a timed hold ends (`vigil hold --sleep|--no-sleep` overrides it).
+    @Published public var sleepWhenHoldEnds: Bool {
+        didSet {
+            threadStore.holdEndSleepEnabled = sleepWhenHoldEnds
+            storage.set(sleepWhenHoldEnds, forKey: Key.sleepWhenHoldEnds)
+        }
+    }
     /// 1.1 phase 2: off by default; `vigil sleep` is refused while off.
     @Published public var agentSleep: Bool {
         didSet {
@@ -196,6 +242,9 @@ public final class SettingsStore: ObservableObject {
     }
     @Published public var menuBarShowUsage: MenuBarShowUsage {
         didSet { storage.set(menuBarShowUsage.rawValue, forKey: Key.menuBarShowUsage) }
+    }
+    @Published public var menuBarWindowNames: MenuBarWindowNames {
+        didSet { storage.set(menuBarWindowNames.rawValue, forKey: Key.menuBarWindowNames) }
     }
     @Published public var menuBarLabels: MenuBarLabelStyle {
         didSet { storage.set(menuBarLabels.rawValue, forKey: Key.menuBarLabels) }
@@ -294,6 +343,47 @@ public final class SettingsStore: ObservableObject {
             claude2Store.start()
         }
     }
+    @Published public var antigravityEnabled: Bool {
+        didSet {
+            guard antigravityEnabled != oldValue else { return }
+            storage.set(antigravityEnabled, forKey: Key.antigravityEnabled)
+            antigravityStore.setEnabled(antigravityEnabled)
+            if antigravityEnabled {
+                if !menuBarLimits.keys.contains(where: { $0.account == .antigravity }) {
+                    menuBarLimits.updateValue(nil, forKey: initialAntigravityLimit)
+                }
+                antigravityStore.start()
+            }
+        }
+    }
+    @Published public var devinEnabled: Bool {
+        didSet {
+            guard devinEnabled != oldValue else { return }
+            storage.set(devinEnabled, forKey: Key.devinEnabled)
+            devinStore.setEnabled(devinEnabled)
+            guard devinEnabled else { return }
+            if !menuBarLimits.keys.contains(where: { $0.account == .devin }) {
+                menuBarLimits.updateValue(nil, forKey: MenuBarLimit(.devin, .window(.weekly)))
+            }
+            devinStore.start()
+        }
+    }
+    @Published public var antigravityShowGeminiBuckets: Bool {
+        didSet { storage.set(antigravityShowGeminiBuckets, forKey: Key.antigravityShowGeminiBuckets); applyAntigravityVisibility() }
+    }
+    @Published public var antigravityShowArgonBuckets: Bool {
+        didSet { storage.set(antigravityShowArgonBuckets, forKey: Key.antigravityShowArgonBuckets); applyAntigravityVisibility() }
+    }
+    @Published public var antigravityShowOtherBuckets: Bool {
+        didSet { storage.set(antigravityShowOtherBuckets, forKey: Key.antigravityShowOtherBuckets); applyAntigravityVisibility() }
+    }
+    @Published public var antigravityShowSharedBuckets: Bool {
+        didSet {
+            storage.set(antigravityShowSharedBuckets, forKey: Key.antigravityShowSharedBuckets)
+            applyAntigravityVisibility()
+        }
+    }
+
     /// The second account's folder as shown, e.g. `~/.claude-work`; a valid `Claude2Folder`, or nil
     /// when none is chosen.
     @Published public private(set) var claude2Folder: String?
@@ -318,6 +408,8 @@ public final class SettingsStore: ObservableObject {
     public var closedLid: ClosedLidController { threadStore.closedLid }
     let codexStore: CodexUsageStore
     let claudeStore: ClaudeUsageStore
+    public let antigravityStore: AntigravityUsageStore
+    public let devinStore: DevinUsageStore
     public let claude2Store: ClaudeUsageStore
     /// Provider status pages (PI1); inert unless the app injects the live store.
     public let providerStatus: ProviderStatusStore
@@ -333,6 +425,8 @@ public final class SettingsStore: ObservableObject {
         codexStore: CodexUsageStore,
         claudeStore: ClaudeUsageStore,
         claude2Store: ClaudeUsageStore? = nil,
+        antigravityStore: AntigravityUsageStore? = nil,
+        devinStore: DevinUsageStore? = nil,
         providerStatus: ProviderStatusStore? = nil,
         userHome: URL? = nil
     ) {
@@ -347,6 +441,8 @@ public final class SettingsStore: ObservableObject {
         self.claude2Store = claude2Store ?? ClaudeUsageStore(
             account: .claude2, clock: { ContinuousClock().now }, probe: { throw ClaudeUsageError.executableUnavailable }
         )
+        self.antigravityStore = antigravityStore ?? AntigravityUsageStore(clock: { ContinuousClock.now }, probe: { throw AntigravityUsageError.executableUnavailable })
+        self.devinStore = devinStore ?? DevinUsageStore(read: { _ in .notSetUp })
         self.providerStatus = providerStatus ?? ProviderStatusStore()
         let userHome = userHome ?? URL(fileURLWithPath: realUserHome(fallback: FileManager.default.homeDirectoryForCurrentUser))
         self.userHome = userHome
@@ -374,6 +470,7 @@ public final class SettingsStore: ObservableObject {
         closedLidProtection = load(Key.closedLidProtection, [false, true], default: false)
         sleepOnLidClosedRelease = load(Key.sleepOnLidClosedRelease, [false, true], default: true)
         sleepWhenAgentsFinish = load(Key.sleepWhenAgentsFinish, [false, true], default: false)
+        sleepWhenHoldEnds = load(Key.sleepWhenHoldEnds, [false, true], default: false)
         cliResetWithoutAsking = load(Key.cliResetWithoutAsking, [false, true], default: false)
         agentSleep = load(Key.agentSleep, [false, true], default: false)
         usageCadence = load(Key.usageCadence, Self.availableUsageCadences, default: 5 * 60)
@@ -393,6 +490,7 @@ public final class SettingsStore: ObservableObject {
         menuBarLimits = MenuBarLimit.load(storage.object(forKey: Key.menuBarLimits))
             ?? MenuBarLimit.migrate(storage.object(forKey: Key.menuBarUsageItems))
         menuBarShowUsage = storedRaw(Key.menuBarShowUsage, default: MenuBarShowUsage.defaultValue)
+        menuBarWindowNames = storedRaw(Key.menuBarWindowNames, default: MenuBarWindowNames.whenAmbiguous)
         menuBarLabels = storedRaw(Key.menuBarLabels, default: MenuBarLabelStyle.defaultValue)
         menuBarWaitingCount = storedRaw(Key.menuBarWaitingCount, default: MenuBarWaitingCount.defaultValue)
         menuBarFiveHourMarker = MenuBarLimitMarker.load(storage.object(forKey: Key.menuBarFiveHourMarker),
@@ -413,6 +511,7 @@ public final class SettingsStore: ObservableObject {
         notifyHoldEndedAwake = load(Key.notifyHoldEndedAwake, [false, true], default: notifyDefaults.holdEndedAwake)
         notifyProviderIncident = load(Key.notifyProviderIncident, [false, true], default: notifyDefaults.providerIncident)
         keepUsageHistory = load(Key.keepUsageHistory, [false, true], default: true)
+        holdPresets = Self.loadHoldPresets(storage.object(forKey: Key.holdPresets))
         notifiedResetExpiries = Set((storage.object(forKey: Key.notifiedResetExpiries) as? [Any] ?? []).compactMap { $0 as? String })
         let accountDefaultsVersion = storage.object(forKey: Key.accountDefaultsVersion) as? Int ?? 0
         if accountDefaultsVersion < 1 {
@@ -435,6 +534,12 @@ public final class SettingsStore: ObservableObject {
         }
         codexEnabled = load(Key.codexEnabled, [false, true], default: false)
         claudeEnabled = load(Key.claudeEnabled, [false, true], default: false)
+        antigravityEnabled = load(Key.antigravityEnabled, [false, true], default: false)
+        antigravityShowGeminiBuckets = load(Key.antigravityShowGeminiBuckets, [false, true], default: true)
+        antigravityShowArgonBuckets = load(Key.antigravityShowArgonBuckets, [false, true], default: true)
+        antigravityShowOtherBuckets = load(Key.antigravityShowOtherBuckets, [false, true], default: true)
+        antigravityShowSharedBuckets = load(Key.antigravityShowSharedBuckets, [false, true], default: false)
+        devinEnabled = load(Key.devinEnabled, [false, true], default: false)
         claude2Enabled = load(Key.claude2Enabled, [false, true], default: false)
         claude2Folder = (storage.object(forKey: Key.claude2ConfigDirectory) as? String)
             .flatMap { try? Claude2Folder.validate($0, userHome: userHome).text }
@@ -454,10 +559,14 @@ public final class SettingsStore: ObservableObject {
         threadStore.closedLid.enabled = closedLidProtection
         threadStore.releaseSleepEnabled = sleepOnLidClosedRelease
         threadStore.afterWorkSleepEnabled = sleepWhenAgentsFinish
+        threadStore.holdEndSleepEnabled = sleepWhenHoldEnds
         threadStore.agentSleepEnabled = agentSleep
         threadStore.lowBatteryGraceCap = lowBatteryGraceCap
         threadStore.lowBatteryMode = lowBatteryMode
         self.codexStore.setEnabled(codexEnabled, for: .codex)
+        self.antigravityStore.setEnabled(antigravityEnabled)
+        applyAntigravityVisibility()
+        self.devinStore.setEnabled(devinEnabled)
         self.claudeStore.setEnabled(claudeEnabled)
         self.claude2Store.configDirectory = claude2FolderURL
         self.claude2Store.setEnabled(claude2Enabled)
@@ -505,12 +614,33 @@ public final class SettingsStore: ObservableObject {
 
     public var menuBarPreferences: MenuBarPreferences {
         MenuBarPreferences(
-            mode: menuBarMode, limits: menuBarLimits, showUsage: menuBarShowUsage,
-            labels: menuBarLabels, waitingCount: menuBarWaitingCount,
+            mode: menuBarMode, limits: menuBarLimits.filter { limit, _ in
+                guard limit.account == .antigravity, case .window(.bucket(let id)) = limit.kind else { return true }
+                guard antigravityStore.isBucketVisible(id: id) else { return false }
+                if antigravityStore.group(for: id) == .argon {
+                    return antigravityStore.visibleBuckets.contains { $0.id == id }
+                }
+                return true
+            }, showUsage: menuBarShowUsage,
+            labels: menuBarLabels, windowNames: menuBarWindowNames, waitingCount: menuBarWaitingCount,
             codexMarker: menuBarCodexMarker, badges: menuBarAccountBadges,
             fiveHourMarker: menuBarFiveHourMarker, weeklyMarker: menuBarWeeklyMarker,
             markerPosition: menuBarMarkerPosition, markerScope: menuBarMarkerScope, highestAlso: menuBarHighestAlso
         )
+    }
+
+    private func applyAntigravityVisibility() {
+        antigravityStore.visibility = .init(gemini: antigravityShowGeminiBuckets, argon: antigravityShowArgonBuckets,
+                                           shared: antigravityShowSharedBuckets, other: antigravityShowOtherBuckets)
+    }
+    private var initialAntigravityLimit: MenuBarLimit {
+        if let bucket = antigravityStore.visibleBuckets.first(where: { $0.window != nil }) {
+            return .init(.antigravity, .window(bucket.kind))
+        }
+        for id in ["gemini-5h", "3p-5h"] where antigravityStore.isBucketVisible(id: id) {
+            return .init(.antigravity, .window(.bucket(id)))
+        }
+        return .init(.antigravity, .highest)
     }
 
     public var notificationPrefs: NotificationPrefs {
@@ -588,7 +718,7 @@ public final class SettingsStore: ObservableObject {
         storage.set(MenuBarAccountBadge.storageValue(menuBarAccountBadges), forKey: Key.menuBarAccountBadges)
     }
 
-    /// The account's header label: its raw id, or the provider and nickname.
+    /// The account's header label: its default name, or the provider and nickname.
     public func label(for account: AccountRef) -> String {
         AccountNickname.headerLabel(for: account, nickname: nicknames[account])
     }
@@ -600,6 +730,8 @@ public final class SettingsStore: ObservableObject {
         case .codex2: codex2Enabled
         case .claude: claudeEnabled
         case .claude2: claude2Enabled
+        case .antigravity: antigravityEnabled
+        case .devin: devinEnabled
         }
     }
 
@@ -609,6 +741,8 @@ public final class SettingsStore: ObservableObject {
         case .codex2: codex2Enabled = enabled
         case .claude: claudeEnabled = enabled
         case .claude2: claude2Enabled = enabled
+        case .antigravity: antigravityEnabled = enabled
+        case .devin: devinEnabled = enabled
         }
     }
 
@@ -655,7 +789,7 @@ public final class SettingsStore: ObservableObject {
     /// The stores share one history in the app; each distinct one is listed once.
     private var usageHistories: [UsageHistory] {
         var result: [UsageHistory] = []
-        for history in [codexStore.history?.usage, claudeStore.history?.usage, claude2Store.history?.usage].compactMap({ $0 })
+        for history in [codexStore.history?.usage, claudeStore.history?.usage, claude2Store.history?.usage, antigravityStore.history?.usage, devinStore.history?.usage].compactMap({ $0 })
         where !result.contains(where: { $0 === history }) {
             result.append(history)
         }
@@ -679,6 +813,10 @@ public final class SettingsStore: ObservableObject {
         }
         if codexStore.cadence != effective.usageCadence {
             codexStore.cadence = effective.usageCadence
+        }
+        antigravityStore.cadence = effective.usageCadence
+        if devinStore.cadence != effective.usageCadence {
+            devinStore.cadence = effective.usageCadence
         }
         for store in [claudeStore, claude2Store] where store.cadence != effective.usageCadence {
             store.cadence = effective.usageCadence
@@ -766,52 +904,63 @@ public enum Claude2Folder {
 @MainActor
 public enum UsageRefresh {
     @discardableResult
-    public static func userInitiated(codex: CodexUsageStore, claude: [ClaudeUsageStore]) -> Bool {
+    public static func userInitiated(codex: CodexUsageStore, claude: [ClaudeUsageStore], antigravity: AntigravityUsageStore? = nil, devin: DevinUsageStore? = nil) -> Bool {
         var started = false
         for account in CodexAccountID.allCases where codex.refresh(account: account) { started = true }
         for store in claude where store.requestRefresh() { started = true }
+        if antigravity?.requestRefresh() == true { started = true }
+        if devin?.requestRefresh() == true { started = true }
         return started
     }
 
     /// The status menu row and the panel's ⌘R: rechecked at action time, so nothing starts
     /// during a cooldown or while every account is busy.
     @discardableResult
-    public static func refreshIfAllowed(codex: CodexUsageStore, claude: [ClaudeUsageStore]) -> Bool {
-        guard canRefresh(codex: codex, claude: claude) else { return false }
-        return userInitiated(codex: codex, claude: claude)
+    public static func refreshIfAllowed(codex: CodexUsageStore, claude: [ClaudeUsageStore], antigravity: AntigravityUsageStore? = nil, devin: DevinUsageStore? = nil) -> Bool {
+        guard canRefresh(codex: codex, claude: claude, antigravity: antigravity) else { return false }
+        return userInitiated(codex: codex, claude: claude, antigravity: antigravity, devin: devin)
     }
 
-    public static func canRefresh(codex: CodexUsageStore, claude: [ClaudeUsageStore]) -> Bool {
-        codex.canRefreshAny || claude.contains(where: \.canRequestRefresh)
+    public static func canRefresh(codex: CodexUsageStore, claude: [ClaudeUsageStore], antigravity: AntigravityUsageStore? = nil) -> Bool {
+        codex.canRefreshAny || claude.contains(where: \.canRequestRefresh) || antigravity?.canRequestRefresh == true
     }
 
-    public static func isRefreshing(codex: CodexUsageStore, claude: [ClaudeUsageStore]) -> Bool {
-        codex.isRefreshingAny || claude.contains(where: \.row.isRefreshing)
+    public static func isRefreshing(codex: CodexUsageStore, claude: [ClaudeUsageStore], antigravity: AntigravityUsageStore? = nil) -> Bool {
+        codex.isRefreshingAny || claude.contains(where: \.row.isRefreshing) || antigravity?.row.isRefreshing == true
     }
 
     /// "Check Again" when no usage source is shown: re-reads setup metadata for every source,
     /// then probes only those now set up and eligible. An absent source is never launched.
     @discardableResult
-    public static func checkAgain(codex: CodexUsageStore, claude: [ClaudeUsageStore]) -> Bool {
+    public static func checkAgain(codex: CodexUsageStore, claude: [ClaudeUsageStore], antigravity: AntigravityUsageStore? = nil, devin: DevinUsageStore? = nil) -> Bool {
+        antigravity?.checkSetup()
         codex.checkSetup()
         claude.forEach { $0.checkSetup() }
-        return userInitiated(codex: codex, claude: claude)
+        return userInitiated(codex: codex, claude: claude, antigravity: antigravity, devin: devin)
     }
 
     /// Why the unified control is disabled; nil when it can refresh something.
-    public static func disabledReason(codex: CodexUsageStore, claude: [ClaudeUsageStore]) -> String? {
-        if canRefresh(codex: codex, claude: claude) { return nil }
-        if isRefreshing(codex: codex, claude: claude) { return "Refreshing" }
-        if allOff(codex: codex, claude: claude) { return allOffReason }
+    public static func disabledReason(codex: CodexUsageStore, claude: [ClaudeUsageStore], antigravity: AntigravityUsageStore? = nil, devin: DevinUsageStore? = nil) -> String? {
+        if canRefresh(codex: codex, claude: claude, antigravity: antigravity) { return nil }
+        if isRefreshing(codex: codex, claude: claude, antigravity: antigravity) { return "Refreshing" }
+        if allOff(codex: codex, claude: claude, antigravity: antigravity, devin: devin) { return allOffReason }
         var cooldowns = CodexAccountID.allCases.compactMap {
             codex.availability($0).isVisible ? codex.cooldownRemaining($0) : nil
         }
         for store in claude where store.availability.isVisible && !store.isPausedAfterActivity {
             if let remaining = store.cooldownRemaining { cooldowns.append(remaining) }
         }
+        if let store = antigravity, store.availability.isVisible, !store.isPausedAfterActivity, let remaining = store.cooldownRemaining { cooldowns.append(remaining) }
         if let remaining = cooldowns.min() { return "Ready in \(Int(remaining.rounded(.up)))s" }
+        if antigravity?.isPausedAfterActivity == true { return "Antigravity paused — use Retry Antigravity" }
         if let paused = claude.first(where: \.isPausedAfterActivity) {
             return paused.account == .claude ? "Claude paused — use Retry Claude" : "Claude 2 paused — use Retry Claude 2"
+        }
+        if devin?.isEnabled == true,
+           codex.enabledAccounts.isEmpty,
+           !claude.contains(where: \.isEnabled),
+           antigravity?.isEnabled != true {
+            return "Devin updates on its own"
         }
         return "No usage account to refresh"
     }
@@ -819,12 +968,13 @@ public enum UsageRefresh {
     public static let allOffReason = "All accounts are off"
 
     /// Every account's setting is off (CA3).
-    public static func allOff(codex: CodexUsageStore, claude: [ClaudeUsageStore]) -> Bool {
-        codex.enabledAccounts.isEmpty && !claude.contains(where: \.isEnabled)
+    public static func allOff(codex: CodexUsageStore, claude: [ClaudeUsageStore], antigravity: AntigravityUsageStore? = nil, devin: DevinUsageStore? = nil) -> Bool {
+        codex.enabledAccounts.isEmpty && !claude.contains(where: \.isEnabled) && antigravity?.isEnabled != true && devin?.isEnabled != true
     }
 
-    public static func hasVisibleSource(codex: CodexUsageStore, claude: [ClaudeUsageStore]) -> Bool {
+    public static func hasVisibleSource(codex: CodexUsageStore, claude: [ClaudeUsageStore], antigravity: AntigravityUsageStore? = nil, devin: DevinUsageStore? = nil) -> Bool {
         CodexAccountID.allCases.contains { codex.availability($0).isVisible } || claude.contains { $0.availability.isVisible }
+            || antigravity?.availability.isVisible == true || devin?.availability.isVisible == true
     }
 
     // One Claude account (tests and callers that only know the default store).

@@ -72,7 +72,7 @@ final class DetailPopupController: NSObject, NSPopoverDelegate {
 
     /// Feeds the blank-panel dismissal; `afterAction` runs the mouse-up check once the click's own
     /// action has had its turn.
-    func handle(_ type: NSEvent.EventType, inPopup: Bool, afterAction: (@escaping () -> Void) -> Void = { DispatchQueue.main.async(execute: $0) }) {
+    func handle(_ type: NSEvent.EventType, inPopup: Bool, afterAction: (@escaping @MainActor @Sendable () -> Void) -> Void = { DispatchQueue.main.async(execute: $0) }) {
         switch type {
         case .leftMouseDown:
             dismissal.mouseDown(inPopup: inPopup, selection: selection())

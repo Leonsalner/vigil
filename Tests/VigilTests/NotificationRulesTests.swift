@@ -156,7 +156,7 @@ struct NotificationRulesTests {
         let reset = t0.addingTimeInterval(2 * 3_600 + 10 * 60 + 30)
         _ = h.run(accounts: [account(.codex, fiveHour: 40, reset: reset)])
         let result = h.run(accounts: [account(.codex, fiveHour: 91, reset: reset)])
-        #expect(result.post == [VigilNotification(id: "usage-high.codex:fiveHour", title: "Codex 1: 5-hour at 91%", body: "Resets in 2h 10m.")])
+        #expect(result.post == [VigilNotification(id: "usage-high.codex:fiveHour", title: "Codex: 5-hour at 91%", body: "Resets in 2h 10m.")])
         #expect(h.run(accounts: [account(.codex, fiveHour: 93, reset: reset)]).post.isEmpty)
     }
 
@@ -165,7 +165,7 @@ struct NotificationRulesTests {
         var h = Harness()
         _ = h.run(accounts: [account(.codex2, weekly: 10, nickname: "Work"), account(.claude, model: ("opus", "Opus", 10))])
         let result = h.run(accounts: [account(.codex2, weekly: 95, nickname: "Work"), account(.claude, model: ("opus", "Opus", 92))])
-        #expect(result.post.map(\.title) == ["Codex 2 · Work: Weekly at 95%", "Claude: Opus weekly at 92%"])
+        #expect(result.post.map(\.title) == ["Codex · Work: Weekly at 95%", "Claude: Opus weekly at 92%"])
         #expect(result.post.map(\.id) == ["usage-high.codex2:weekly", "usage-high.claude:model:opus"])
     }
 
@@ -186,7 +186,7 @@ struct NotificationRulesTests {
         #expect(h.run(accounts: [account(.codex, fiveHour: 95, reset: reset)]).post.isEmpty)
         let after = t0.addingTimeInterval(900)
         let result = h.run(accounts: [account(.codex, fiveHour: 3, reset: after.addingTimeInterval(5 * 3_600), at: after)], now: after)
-        #expect(result.post == [VigilNotification(id: "usage-reset.codex:fiveHour", title: "Codex 1: 5-hour reset", body: "Now at 3%.")])
+        #expect(result.post == [VigilNotification(id: "usage-reset.codex:fiveHour", title: "Codex: 5-hour reset", body: "Now at 3%.")])
     }
 
     @Test("Reset: a tick past the reset time on the old reading is not a reset")
@@ -262,7 +262,7 @@ struct NotificationRulesTests {
         let reset = t0.addingTimeInterval(3_600)
         _ = h.run(accounts: [account(.codex, weekly: 95, reset: reset)])
         let result = h.run(accounts: [account(.codex, weekly: 0, reset: reset.addingTimeInterval(7 * 86_400), at: t0.addingTimeInterval(60))])
-        #expect(result.post.map(\.title) == ["Codex 1: Weekly reset"])
+        #expect(result.post.map(\.title) == ["Codex: Weekly reset"])
     }
 
     @Test("Reset setting off: no reset notice, high still cleared")
@@ -382,6 +382,16 @@ struct NotificationRulesTests {
         #expect(none.evaluateHoldEnded(nil, decision: working, prefs: on, now: t0).isEmpty)
     }
 
+    @Test("Hold ended with a pending hold-end sleep (PS1a): the body says so, conditionally")
+    func holdEndedSleepPending() {
+        let working = KeepAwakeDecision.holding(.working(count: 2), memory: KeepAwakeMemory())
+        let ended = EndedTimedHold(start: t0.addingTimeInterval(-1_800), end: t0)
+        var rules = NotificationRules()
+        let posts = rules.evaluateHoldEnded(ended, decision: working, prefs: NotificationPrefs(holdEndedAwake: true),
+                                            now: t0.addingTimeInterval(1), sleepPending: true)
+        #expect(posts.map(\.body) == ["When they finish, the Mac sleeps if you’re still away."])
+    }
+
     // MARK: Banked expiry
 
     private func banked(_ expiries: [Date]) -> BankedResets {
@@ -424,5 +434,27 @@ struct NotificationRulesTests {
         h.prefs.resetExpiry = true
         let stale = account(.codex, stale: true, banked: banked([t0.addingTimeInterval(3_600)]))
         #expect(h.run(accounts: [stale]).post.isEmpty)
+    }
+}
+
+extension NotificationRulesTests {
+    @Test("Devin weekly notifies high and reset only for current readings")
+    func devinWeekly() {
+        var h = Harness()
+        let reset = t0.addingTimeInterval(3_600)
+        #expect(h.run(accounts: [account(.devin, weekly: 40, reset: reset)]).post.isEmpty)
+        let high = h.run(accounts: [account(.devin, weekly: 92, reset: reset)])
+        #expect(high.post.map(\.id) == ["usage-high.devin:weekly"])
+        #expect(high.post.map(\.title) == ["Devin: Weekly at 92%"])
+        let after = reset.addingTimeInterval(60)
+        let renewed = h.run(accounts: [account(.devin, weekly: 5, reset: after.addingTimeInterval(7 * 86_400), at: after)], now: after)
+        #expect(renewed.post.map(\.id) == ["usage-reset.devin:weekly"])
+
+        // A last-known reading (over an hour old, or with a read error) never posts.
+        for bad in [account(.devin, weekly: 99, reset: reset, stale: true), account(.devin, weekly: 99, reset: reset, failure: "Devin usage format not recognized")] {
+            var quiet = Harness()
+            _ = quiet.run(accounts: [account(.devin, weekly: 10, reset: reset)])
+            #expect(quiet.run(accounts: [bad]).post.isEmpty)
+        }
     }
 }

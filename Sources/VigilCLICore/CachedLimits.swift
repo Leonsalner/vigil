@@ -16,6 +16,22 @@ public enum CachedLimits {
     private struct Entry: Decodable {
         let receivedAt: Date
         let windows: [Window]
+        let antigravity: [Bucket]?
+    }
+
+    private struct Bucket: Decodable {
+        let id: String
+        let name: String
+        let group: String
+        let description: String?
+        let rawWindow: String
+        let usedPercent: Double?
+        let resetsAt: Date?
+        let observedAt: Date
+        var label: String {
+            AntigravityBucketPresentation.displayName(id: id, name: name, groupName: group, description: description ?? "", rawWindow: rawWindow)
+        }
+        var duration: Int? { rawWindow == "5h" ? 300 : rawWindow == "weekly" ? 10_080 : nil }
     }
 
     private struct Window: Decodable {
@@ -35,15 +51,28 @@ public enum CachedLimits {
         let accounts = CLIAccounts.all.map { id -> AccountLimits in
             let instances = t3Instances?[id]
             guard let entry = file.accounts[id] else { return AccountLimits(id: id, status: .unknown, t3Instances: instances) }
-            let windows = entry.windows.map {
+            var windows = entry.windows.map {
                 WindowLimits(kind: $0.kind, model: $0.kind == "model" ? $0.modelID : nil, usedPercent: $0.usedPercent,
                              windowMinutes: $0.durationMinutes, resetsAt: $0.resetsAt, observedAt: $0.observedAt)
             }.filter { !$0.isSpent(at: now) }
-            if windows.isEmpty { return AccountLimits(id: id, status: .unknown, t3Instances: instances) }
+            var unavailable: [UnavailableBucket] = []
+            if id == "antigravity" {
+                for bucket in entry.antigravity ?? [] {
+                    if let reset = bucket.resetsAt, reset <= now { continue }
+                    guard let used = bucket.usedPercent, used.isFinite, (0...100).contains(used), let duration = bucket.duration else {
+                        unavailable.append(.init(bucketID: bucket.id, displayName: bucket.label, group: bucket.group, rawWindow: bucket.rawWindow, usedPercent: bucket.usedPercent, resetsAt: bucket.resetsAt, observedAt: bucket.observedAt, reason: bucket.duration == nil ? "Window unknown" : "Invalid quota data"))
+                        continue
+                    }
+                    windows.append(.init(kind: "bucket", usedPercent: used, windowMinutes: duration, resetsAt: bucket.resetsAt, observedAt: bucket.observedAt,
+                                         bucketID: bucket.id, displayName: bucket.label, group: bucket.group, rawWindow: bucket.rawWindow))
+                }
+                windows.removeAll { $0.isSpent(at: now) }
+            }
+            if windows.isEmpty && unavailable.isEmpty { return AccountLimits(id: id, status: .unknown, t3Instances: instances) }
             anyLive = true
             return AccountLimits(
                 id: id, status: .cached, lastSuccess: entry.receivedAt,
-                ageSeconds: Int(max(0, now.timeIntervalSince(entry.receivedAt))), t3Instances: instances, windows: windows
+                ageSeconds: Int(max(0, now.timeIntervalSince(entry.receivedAt))), t3Instances: instances, windows: windows, unavailableBuckets: unavailable.isEmpty ? nil : unavailable
             )
         }
         return anyLive ? LimitsReport(vigilRunning: false, generatedAt: now, accounts: accounts) : nil

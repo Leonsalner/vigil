@@ -209,6 +209,24 @@ struct CLIServiceTests {
         try #require(condition())
     }
 
+    private func antigravityService(_ store: AntigravityUsageStore) -> CLIService {
+        let codex = CodexUsageStore(clock: { .now }, wallClock: { fixtureNow }, probe: { _ in throw CodexUsageError.timedOut })
+        return CLIService(threads: nil, codex: codex, claude: [], antigravity: store, accountFolders: { [:] },
+                          t3SettingsURL: URL(fileURLWithPath: "/nonexistent/settings.json"), now: { fixtureNow })
+    }
+
+    @Test func antigravityLimitsDistinguishMissingExecutable() throws {
+        let store = AntigravityUsageStore(clock: { .now }, probe: { throw AntigravityUsageError.executableUnavailable },
+                                          setupCheck: { .init(executableExists: false) })
+        let service = antigravityService(store)
+        func limits() throws -> AccountLimits { try #require(service.limits().accounts.first { $0.id == "antigravity" }) }
+        #expect(try limits() == AccountLimits(id: "antigravity", status: .disabled))
+        store.setEnabled(true)
+        #expect(try limits() == AccountLimits(id: "antigravity", status: .unknown))
+        store.checkSetup()
+        #expect(try limits() == AccountLimits(id: "antigravity", status: .failed, error: "Not set up"))
+    }
+
     @Test("A retained window in a fresh account has unknown pace; store history feeds fresh windows")
     func retainedPace() async throws {
         let dir = try shortTempDir()
@@ -270,8 +288,8 @@ struct CLIServiceTests {
         let f = try await fixture()
         let report = f.service.limits()
         #expect(report.version == 1 && report.vigilRunning)
-        #expect(report.accounts.map(\.id) == ["codex", "codex2", "claude", "claude2"])
-        #expect(report.accounts.map(\.status) == [.fresh, .fresh, .fresh, .disabled])
+        #expect(report.accounts.map(\.id) == ["codex", "codex2", "claude", "claude2", "antigravity", "devin"])
+        #expect(report.accounts.map(\.status) == [.fresh, .fresh, .fresh, .disabled, .disabled, .disabled])
         let codex = try #require(report.accounts.first)
         #expect(codex.bankedResets == BankedResetLimits(count: 1))
         #expect(codex.windows.map(\.kind) == ["fiveHour", "weekly"])
@@ -316,6 +334,129 @@ struct CLIServiceTests {
         #expect(f.service.handle(CLIRequest(.refresh, account: "nope")).error == "Unknown account nope")
     }
 
+    @Test func antigravityRefreshOnlyIncludesSecondsForCooldown() async throws {
+        let clock = Clock(), missing = Fails(), activity = Fails()
+        let store = AntigravityUsageStore(clock: clock.now, probe: {
+            if activity.on { throw AntigravityUsageError.unexpectedActivity }
+            return .init(buckets: [], receivedAt: fixtureNow)
+        }, setupCheck: { .init(executableExists: !missing.on) })
+        let service = antigravityService(store)
+        func skip(_ reason: String, secondsLeft: Int? = nil) -> RefreshReport {
+            .init(started: [], skipped: [.init(account: "antigravity", reason: reason, secondsLeft: secondsLeft)])
+        }
+        store.setEnabled(true)
+        store.start(scheduleTimer: false)
+        defer { store.stop() }
+        #expect(service.refresh(account: "antigravity") == skip("refreshing"))
+
+        store.stop()
+        missing.on = true
+        store.checkSetup()
+        #expect(store.cooldownRemaining == 15)
+        #expect(service.refresh(account: "antigravity") == skip("not set up"))
+
+        missing.on = false
+        store.reset()
+        store.start(scheduleTimer: false)
+        try await waitUntil { !store.row.isRefreshing }
+        #expect(service.refresh(account: "antigravity") == skip("cooldown", secondsLeft: 15))
+
+        clock.advance(15)
+        activity.on = true
+        try #require(store.requestRefresh())
+        try await waitUntil { store.isPausedAfterActivity }
+        #expect(service.refresh(account: "antigravity") == skip("paused"))
+    }
+
+    @Test("Devin limits report age from fetched_at without duplicate OK error text; refresh devin is disabled when off and skipped as passive when on")
+    func devinLimitsAndRefresh() async throws {
+        final class Box: @unchecked Sendable {
+            private let lock = NSLock()
+            private var outcome: DevinUsageOutcome
+            private var date = fixtureNow
+            private var count = 0
+            init(_ outcome: DevinUsageOutcome) { self.outcome = outcome }
+            func read(_ now: Date) -> DevinUsageOutcome { lock.withLock { count += 1; return outcome } }
+            func set(_ value: DevinUsageOutcome) { lock.withLock { outcome = value } }
+            var now: Date {
+                get { lock.withLock { date } }
+                set { lock.withLock { date = newValue } }
+            }
+            var reads: Int { lock.withLock { count } }
+        }
+        let fetched = fixtureNow.addingTimeInterval(-300)
+        let window = UsageWindow(durationMinutes: 10_080, usedPercent: 13, resetsAt: fixtureNow.addingTimeInterval(86_400), observedAt: fetched)
+        let box = Box(.reading(DevinUsageReading(fetchedAt: fetched, weekly: window, weeklyReported: true)))
+        let devin = DevinUsageStore(wallClock: { box.now }, read: box.read)
+        let codex = CodexUsageStore(clock: { .now }, wallClock: { fixtureNow }, probe: { _ in throw CodexUsageError.timedOut }, homeCheck: { _ in false })
+        let service = CLIService(threads: nil, codex: codex, claude: [], devin: devin, accountFolders: { [:] },
+                                 t3SettingsURL: URL(fileURLWithPath: "/nonexistent/settings.json"), now: { box.now })
+        defer { devin.stop() }
+        func limits() throws -> AccountLimits { try #require(service.limits().accounts.first { $0.id == "devin" }) }
+        func settle() async throws { try await waitUntil { !devin.row.isRefreshing } }
+
+        #expect(try limits() == AccountLimits(id: "devin", status: .disabled))
+        #expect(service.refresh(account: "devin") == RefreshReport(started: [], skipped: [.init(account: "devin", reason: "disabled")]))
+        #expect(service.handle(CLIRequest(.refresh, account: "devin")).refresh?.skipped.first?.reason == "disabled")
+        #expect(box.reads == 0)
+
+        devin.setEnabled(true)
+        devin.start(scheduleTimer: false)
+        try await settle()
+        let fresh = try limits()
+        #expect(fresh.provider == "devin" && fresh.status == .fresh && fresh.error == nil && fresh.t3Instances == nil)
+        #expect(fresh.ageSeconds == 300 && fresh.lastSuccess == fetched)
+        #expect(fresh.windows.map(\.kind) == ["weekly"] && fresh.windows.first?.windowMinutes == 10_080)
+        #expect(fresh.windows.first?.usedPercent == 13 && fresh.windows.first?.observedAt == fetched)
+        #expect(fresh.windows.first?.pace != nil && fresh.windows.first?.learnedForecast == nil)
+        let text = CLIText.limits(LimitsReport(vigilRunning: true, generatedAt: fixtureNow, accounts: [fresh]), now: fixtureNow)
+        #expect(text.hasPrefix("devin · fresh · updated 5m ago\n  weekly 13% used · ") && !text.contains("OK"))
+
+        #expect(service.refresh(account: "devin") == RefreshReport(started: [], skipped: [.init(account: "devin", reason: "passive")]))
+        try await settle()
+        #expect(box.reads == 2)
+
+        box.now = fetched.addingTimeInterval(3_601)
+        let stale = try limits()
+        #expect(stale.status == .cached && stale.error == nil && stale.ageSeconds == 3_601)
+        #expect(stale.windows.first?.pace?.position == .unknown)
+
+        box.now = fixtureNow
+        box.set(.failed(.unreadable))
+        #expect(devin.requestRefresh())
+        try await settle()
+        let failed = try limits()
+        #expect(failed.status == .cached && failed.error == "Devin usage cache could not be read" && failed.windows.count == 1)
+
+        box.set(.reading(DevinUsageReading(fetchedAt: fixtureNow.addingTimeInterval(-60), weekly: nil, weeklyReported: false)))
+        #expect(devin.requestRefresh())
+        try await settle()
+        let unreported = try limits()
+        #expect(unreported.status == .fresh && unreported.error == "Weekly usage not reported" && unreported.windows.isEmpty)
+        let unreportedText = CLIText.limits(.init(vigilRunning: true, generatedAt: fixtureNow, accounts: [unreported]), now: fixtureNow, compactEmpty: true)
+        #expect(unreportedText == "devin · weekly usage not reported · updated 1m ago\n")
+        #expect(unreported.ageSeconds == 60)
+
+        let missing = DevinUsageStore(wallClock: { fixtureNow }, read: { _ in .notSetUp })
+        defer { missing.stop() }
+        let other = CLIService(threads: nil, codex: codex, claude: [], devin: missing, accountFolders: { [:] },
+                               t3SettingsURL: URL(fileURLWithPath: "/nonexistent/settings.json"), now: { fixtureNow })
+        missing.setEnabled(true)
+        missing.start(scheduleTimer: false)
+        try await waitUntil { missing.setup.folderExists == false }
+        #expect(other.limits().accounts.last == AccountLimits(id: "devin", status: .failed, error: "Not set up"))
+        #expect(other.refresh(account: "devin").skipped == [RefreshReport.Skip(account: "devin", reason: "not set up")])
+        let reset = await other.respond(CLIRequest(.reset, account: "devin"))
+        #expect(reset.error == "Devin has no banked resets")
+    }
+
+    @Test(arguments: ["antigravity", "agy"])
+    func antigravityResetRefusalMatchesRunner(_ name: String) async {
+        let store = AntigravityUsageStore(clock: { .now }, probe: { throw AntigravityUsageError.executableUnavailable })
+        let response = await antigravityService(store).respond(CLIRequest(.reset, account: name))
+        #expect(response.error == "Antigravity has no banked resets")
+    }
+
     @Test("End to end: the CLI runner reads the service through a real socket")
     func endToEnd() async throws {
         let f = try await fixture()
@@ -354,7 +495,7 @@ struct CLIServiceTests {
         cache.save(claudeRow.snapshot.flatMap(LastUsageCache.Entry.init), for: "claude2")
         let report = try #require(CachedLimits.report(cacheURL: url, now: fixtureNow.addingTimeInterval(600), t3Instances: ["claude2": ["claude2"]]))
         #expect(!report.vigilRunning)
-        #expect(report.accounts.map(\.status) == [.cached, .unknown, .unknown, .cached])
+        #expect(report.accounts.map(\.status) == [.cached, .unknown, .unknown, .cached, .unknown, .unknown])
         #expect(report.accounts[0].ageSeconds == 600 && report.accounts[0].windows.count == 2)
         // The spent 5-hour window is dropped, the weekly and model windows stay.
         #expect(report.accounts[3].windows.map(\.kind) == ["weekly", "model"])
@@ -404,6 +545,8 @@ struct CLIRunnerTests {
           weekly 55% used · resets in 1h
         claude · unknown
         claude2 · unknown
+        antigravity · unknown
+        devin · unknown
 
         """)
     }
@@ -432,13 +575,212 @@ struct CLIRunnerTests {
             #expect(decoded.accounts.map(\.id) == ids)
         }
         let unknown = run.run(["limits", "nope"])
-        #expect(unknown.code == 2)
-        #expect(unknown.stderr == "vigil: Unknown name nope; valid names: codex, codex1, codex2, claude, claude1, claude2\n")
+        #expect(unknown.code == CLIExit.usage, "an unknown name is a usage error")
+        #expect(unknown.stderr == "vigil: Unknown name nope; valid names: codex, codex1, codex2, claude, claude1, claude2, antigravity, agy, devin\n")
         let expiry = fixtureNow.addingTimeInterval(3600)
         let banked = AccountLimits(id: "codex2", status: .unknown, bankedResets: .init(count: 2, soonestExpiry: expiry))
         #expect(CLIText.limits(.init(vigilRunning: true, generatedAt: fixtureNow, accounts: [banked]), now: fixtureNow)
             .contains("banked resets: 2 (soonest expires \(CLIText.clock(expiry)))"))
         #expect(try CLIJSON.decoder.decode(AccountLimits.self, from: CLIJSON.encoder().encode(banked)) == banked)
+    }
+
+    @Test("Help names every account the limits filter accepts; refresh takes the same names and hides --account")
+    func helpNamesAccounts() {
+        let usage = runner(Self.notRunning).usage
+        #expect(usage.contains("names: codex, codex1, codex2, claude, claude1, claude2, antigravity, agy, devin"))
+        #expect(usage.contains("vigil refresh [<account|provider>…] [--wait] [--json]"))
+        #expect(usage.contains("Refresh now (15 s cooldown); same names as limits; --wait waits up to 60 s,\n"))
+        #expect(usage.contains("then prints those limits"))
+        #expect(!usage.contains("--account"))
+    }
+
+    /// Records refresh targets and limits polls.
+    final class RefreshLog: @unchecked Sendable {
+        var sent: [String?] = []
+        var limitsCalls = 0
+    }
+
+    func refreshRunner(_ log: RefreshLog, skip: Set<String> = [], passive: Set<String> = [],
+                               refreshing: @escaping (String, Int) -> Bool = { _, _ in false }) -> CLIRunner {
+        runner { request in
+            switch request.command {
+            case .refresh:
+                log.sent.append(request.account)
+                let ids = request.account.map { [$0] } ?? CLIAccounts.all
+                return CLIResponse(refresh: RefreshReport(
+                    started: ids.filter { !skip.contains($0) && !passive.contains($0) },
+                    skipped: ids.compactMap { id in
+                        if passive.contains(id) { return .init(account: id, reason: "passive") }
+                        return skip.contains(id) ? .init(account: id, reason: "cooldown", secondsLeft: 9) : nil
+                    }))
+            case .limits:
+                log.limitsCalls += 1
+                let rows = CLIAccounts.all.map {
+                    AccountLimits(id: $0, status: .fresh, refreshing: refreshing($0, log.limitsCalls), ageSeconds: 0,
+                                  windows: [WindowLimits(kind: "weekly", usedPercent: 55, windowMinutes: 10080, resetsAt: nil, observedAt: fixtureNow)])
+                }
+                return CLIResponse(limits: LimitsReport(vigilRunning: true, generatedAt: fixtureNow, accounts: rows))
+            case .status, .sleep, .hold, .reset: return CLIResponse(error: "unexpected")
+            }
+        }
+    }
+
+    @Test("refresh names: providers expand, aliases resolve, one request per account in display order, deduplicated")
+    func refreshNames() {
+        for (names, sent) in [
+            ([String](), [String?.none]),
+            (["codex"], ["codex", "codex2"]),
+            (["claude"], ["claude", "claude2"]),
+            (["codex1"], ["codex"]),
+            (["claude1"], ["claude"]),
+            (["agy"], ["antigravity"]),
+            (["antigravity"], ["antigravity"]),
+            (["claude2", "codex1", "claude2", "claude"], ["codex", "claude", "claude2"]),
+        ] as [([String], [String?])] {
+            let log = RefreshLog()
+            let result = refreshRunner(log).run(["refresh"] + names)
+            #expect(result.code == CLIExit.ok, "\(names)")
+            #expect(log.sent == sent, "\(names)")
+        }
+        let log = RefreshLog()
+        let merged = refreshRunner(log, skip: ["codex"]).run(["refresh", "codex"])
+        #expect(merged == CLIResult(stdout: "Started: codex2\nSkipped: codex (cooldown, 9s left)\n", code: CLIExit.ok))
+        let json = refreshRunner(RefreshLog(), skip: ["codex"]).run(["refresh", "codex", "--json"])
+        #expect((try? CLIJSON.decoder.decode(RefreshReport.self, from: Data(json.stdout.utf8)))
+            == RefreshReport(started: ["codex2"], skipped: [.init(account: "codex", reason: "cooldown", secondsLeft: 9)]))
+    }
+
+    @Test("refresh names: exit 3 when every named account is skipped, 2 when Vigil isn't running, 1 for a bad name")
+    func refreshNameExits() {
+        #expect(refreshRunner(RefreshLog(), skip: ["claude", "claude2"]).run(["refresh", "claude"]).code == CLIExit.refused)
+        #expect(runner(Self.notRunning).run(["refresh", "claude2"]) == CLIResult(stderr: "vigil: Vigil isn’t running\n", code: CLIExit.notRunning))
+        let log = RefreshLog()
+        let unknown = refreshRunner(log).run(["refresh", "nope"])
+        #expect(unknown == CLIResult(stderr: "vigil: Unknown name nope; valid names: codex, codex1, codex2, claude, claude1, claude2, antigravity, agy, devin\n",
+                                     code: CLIExit.usage))
+        #expect(log.sent.isEmpty)
+        #expect(refreshRunner(log).run(["limits", "nope"]).code == CLIExit.usage)
+    }
+
+    @Test("refresh --account keeps its exact-id meaning and cannot be mixed with names")
+    func refreshAccountCompatibility() {
+        let log = RefreshLog()
+        #expect(refreshRunner(log).run(["refresh", "--account", "codex"]).code == CLIExit.ok)
+        #expect(log.sent == ["codex"], "--account codex is Codex 1 only")
+        let waited = refreshRunner(RefreshLog()).run(["refresh", "--account", "claude2", "--wait"])
+        #expect(waited.code == CLIExit.ok)
+        #expect(waited.stdout.hasPrefix("Started: claude2\n\ncodex · fresh"), "--account still prints every account")
+        for arguments in [["refresh", "codex", "--account", "claude2"], ["refresh", "--account", "claude2", "codex"]] {
+            let mixed = RefreshLog()
+            let result = refreshRunner(mixed).run(arguments)
+            #expect(result.code == CLIExit.usage && result.stderr.hasPrefix("vigil: Use account names or --account, not both\n"))
+            #expect(mixed.sent.isEmpty)
+        }
+    }
+
+    @Test("refresh <names> --wait waits only for the started accounts, then prints only the named ones")
+    func refreshNamesWait() throws {
+        let log = RefreshLog()
+        // Codex 1 never finishes; Claude 2 finishes on the third poll.
+        let busy: (String, Int) -> Bool = { id, call in id == "codex" || (id == "claude2" && call < 3) }
+        let result = refreshRunner(log, refreshing: busy).run(["refresh", "claude2", "--wait"])
+        #expect(log.limitsCalls == 3)
+        #expect(result == CLIResult(stdout: "Started: claude2\n\nclaude2 · fresh · updated 0s ago\n  weekly 55% used\n", code: CLIExit.ok))
+        let json = refreshRunner(RefreshLog()).run(["refresh", "claude", "--wait", "--json"])
+        struct Wait: Decodable { let refresh: RefreshReport; let limits: LimitsReport? }
+        let decoded = try CLIJSON.decoder.decode(Wait.self, from: Data(json.stdout.utf8))
+        #expect(decoded.refresh.started == ["claude", "claude2"])
+        #expect(decoded.limits?.accounts.map(\.id) == ["claude", "claude2"])
+        // No names: every account is printed, as before.
+        let all = refreshRunner(RefreshLog()).run(["refresh", "--wait"])
+        #expect(all.stdout.contains("\ncodex · fresh") && all.stdout.contains("\nantigravity · fresh"))
+    }
+
+    @Test func passiveRefreshWaitPrintsNamedLimits() throws {
+        let log = RefreshLog()
+        let run = refreshRunner(log, passive: ["devin"], refreshing: { id, call in id == "devin" && call == 1 })
+        #expect(run.run(["refresh", "devin", "--wait"]) ==
+            CLIResult(stdout: "Started: none\nSkipped: devin (passive)\n\ndevin · fresh · updated 0s ago\n  weekly 55% used\n", code: CLIExit.ok))
+        #expect(log.sent == ["devin"] && log.limitsCalls == 2)
+
+        let json = refreshRunner(RefreshLog(), passive: ["devin"]).run(["refresh", "devin", "--wait", "--json"])
+        #expect(json.code == CLIExit.ok)
+        struct Wait: Decodable { let refresh: RefreshReport; let limits: LimitsReport? }
+        let output = try CLIJSON.decoder.decode(Wait.self, from: Data(json.stdout.utf8))
+        #expect(output.refresh == RefreshReport(started: [], skipped: [.init(account: "devin", reason: "passive")]))
+        #expect(output.limits?.accounts.map(\.id) == ["devin"])
+    }
+
+    @Test func passiveRefreshWithoutWaitOrWithOtherSkipsIsRefused() {
+        let passiveOnly = RefreshLog()
+        let result = refreshRunner(passiveOnly, passive: ["devin"]).run(["refresh", "devin"])
+        #expect(result == CLIResult(stdout: "Started: none\nSkipped: devin (passive)\n", code: CLIExit.refused))
+        #expect(passiveOnly.limitsCalls == 0)
+
+        let mixed = RefreshLog()
+        let otherAccounts = Set(CLIAccounts.all.filter { $0 != "devin" })
+        let all = refreshRunner(mixed, skip: otherAccounts, passive: ["devin"]).run(["refresh", "--wait"])
+        #expect(all.code == CLIExit.refused && mixed.limitsCalls == 0)
+    }
+
+    @Test("agy is short for antigravity in limits, refresh and reset")
+    func agyAlias() {
+        #expect(CLIAccounts.matching("agy") == ["antigravity"])
+        var sent: [CLIRequest] = []
+        let run = runner { request in
+            sent.append(request)
+            return CLIResponse(refresh: RefreshReport(started: ["antigravity"], skipped: []))
+        }
+        #expect(run.run(["refresh", "--account", "agy"]).code == CLIExit.ok)
+        #expect(sent.first?.account == "antigravity")
+        #expect(run.run(["reset", "agy"]) == CLIResult(stderr: "Antigravity has no banked resets\n", code: 2))
+    }
+
+    @Test("devin is listed, filterable and refused by reset")
+    func devinNames() {
+        #expect(CLIAccounts.all == ["codex", "codex2", "claude", "claude2", "antigravity", "devin"])
+        #expect(CLIAccounts.matching("devin") == ["devin"] && CLIAccounts.provider(of: "devin") == "devin")
+        #expect(runner(Self.notRunning).usage.contains("Accounts: codex, codex2, claude, claude2, antigravity, devin (agy is short for antigravity)"))
+        let report = LimitsReport(vigilRunning: true, generatedAt: fixtureNow, accounts: [
+            .init(id: "codex", status: .unknown),
+            .init(id: "devin", status: .fresh, ageSeconds: 120, windows: [WindowLimits(kind: "weekly", usedPercent: 13,
+                windowMinutes: 10080, resetsAt: fixtureNow.addingTimeInterval(3600), observedAt: fixtureNow.addingTimeInterval(-120))]),
+        ])
+        var sent: [CLIRequest] = []
+        let run = runner { request in
+            sent.append(request)
+            if request.command == .limits { return CLIResponse(limits: report) }
+            return CLIResponse(refresh: RefreshReport(started: [], skipped: [.init(account: "devin", reason: "passive")]))
+        }
+        #expect(run.run(["limits", "devin"]).stdout == "devin · fresh · updated 2m ago\n  weekly 13% used · resets in 1h\n")
+        let refresh = run.run(["refresh", "devin"])
+        #expect(refresh == CLIResult(stdout: "Started: none\nSkipped: devin (passive)\n", code: CLIExit.refused))
+        #expect(sent.map(\.account) == [nil, "devin"])
+        #expect(run.run(["reset", "devin"]) == CLIResult(stderr: "Devin has no banked resets\n", code: 2))
+        #expect(sent.count == 2)
+    }
+
+    @Test("App-off limits show the cached Devin weekly window")
+    @MainActor
+    func cachedDevin() throws {
+        let dir = try shortTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("last-usage.json")
+        let fetched = fixtureNow.addingTimeInterval(-300)
+        let window = UsageWindow(durationMinutes: 10_080, usedPercent: 13, resetsAt: fixtureNow.addingTimeInterval(3_600), observedAt: fetched)
+        LastUsageCache(fileURL: url).save(.init(receivedAt: fetched, windows: [.init(.weekly, window)]), for: "devin")
+        let result = runner(Self.notRunning, cache: url).run(["limits", "devin"])
+        #expect(result == CLIResult(stdout: """
+        Vigil isn’t running · showing cached limits
+        devin · cached · updated 5m ago
+          weekly 13% used · resets in 1h
+
+        """, code: CLIExit.ok))
+        let json = runner(Self.notRunning, cache: url).run(["limits", "--json"])
+        let report = try CLIJSON.decoder.decode(LimitsReport.self, from: Data(json.stdout.utf8))
+        let devin = try #require(report.accounts.last)
+        #expect(devin.id == "devin" && devin.status == .cached && devin.lastSuccess == fetched && devin.t3Instances == nil)
+        #expect(devin.windows.map(\.kind) == ["weekly"] && devin.windows.first?.pace == nil)
     }
 
     @Test("Exit codes")

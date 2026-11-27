@@ -12,11 +12,14 @@ public enum MenuBarInputAdapter {
             aggregate: threads.aggregateState,
             counts: AttentionCounts(threads.threads),
             health: health(threads.health, problem: threads.readProblem),
-            awakeLine: threads.keepAwakeDisplayLine,
+            awake: threads.powerAssertion.failure.map { .failed($0.displayLine) }
+                ?? (threads.keepAwakeDecision.hold ? .keeping : .notKeeping),
             codex: account(.codex, codex, nickname: settings.nicknames[.codex]),
             codex2: account(.codex2, codex, nickname: settings.nicknames[.codex2]),
             claude: account(claude, nickname: settings.nicknames[.claude]),
             claude2: account(settings.claude2Store, nickname: settings.nicknames[.claude2]),
+            antigravity: account(settings.antigravityStore, nickname: settings.nicknames[.antigravity]),
+            devin: account(settings.devinStore, nickname: settings.nicknames[.devin], now: now),
             preferences: settings.menuBarPreferences,
             now: now
         )
@@ -67,6 +70,27 @@ public enum MenuBarInputAdapter {
             source: source("Claude Code usage (experimental)", version: snapshot?.claudeVersion),
             windows: windows
         )
+    }
+
+    static func account(_ store: AntigravityUsageStore, nickname: String?) -> MenuBarAccountInput {
+        MenuBarAccountInput(account: .antigravity, nickname: nickname, availability: store.availability,
+                            failure: store.row.failure?.displayMessage, isPaused: store.isPausedAfterActivity,
+                            accountStale: store.isAccountStale, age: store.age, receivedAt: store.row.snapshot?.receivedAt,
+                            isRefreshing: store.row.isRefreshing,
+                            windows: store.visibleBuckets.compactMap { bucket in
+                                bucket.window.map { MenuBarWindowInput(kind: bucket.kind, name: bucket.label, window: $0) }
+                            })
+    }
+
+    static func account(_ store: DevinUsageStore, nickname: String?, now: Date) -> MenuBarAccountInput {
+        let spentReason = store.row.reading?.weekly?.resetsAt == nil ? "reading expired after 7 days" : "weekly reset since last reading"
+        return MenuBarAccountInput(account: .devin, nickname: nickname, availability: store.availability,
+                            failure: store.row.failure?.displayMessage, accountStale: store.isAccountStale(at: now),
+                            age: store.age(at: now), receivedAt: store.row.reading?.fetchedAt,
+                            isRefreshing: store.row.isRefreshing,
+                            windows: store.liveWindow(at: now).map { [MenuBarWindowInput(kind: .weekly, window: $0)] } ?? [],
+                            missingWindowReason: store.isSpent(at: now) ? spentReason : nil,
+                            noReading: store.row.noReading)
     }
 
     /// A fixed source label plus a version reduced to version characters.
@@ -140,9 +164,18 @@ public final class MenuBarPresenter {
             settings.claude2Store.$isEnabled.map { _ in () }.eraseToAnyPublisher(),
             settings.$menuBarCodexMarker.map { _ in () }.eraseToAnyPublisher(),
             settings.$menuBarAccountBadges.map { _ in () }.eraseToAnyPublisher(),
+            settings.antigravityStore.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
+            settings.$antigravityEnabled.map { _ in () }.eraseToAnyPublisher(),
+            settings.$antigravityShowGeminiBuckets.map { _ in () }.eraseToAnyPublisher(),
+            settings.$antigravityShowArgonBuckets.map { _ in () }.eraseToAnyPublisher(),
+            settings.$antigravityShowOtherBuckets.map { _ in () }.eraseToAnyPublisher(),
+            settings.$antigravityShowSharedBuckets.map { _ in () }.eraseToAnyPublisher(),
+            settings.devinStore.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
+            settings.$devinEnabled.map { _ in () }.eraseToAnyPublisher(),
             settings.$menuBarMode.map { _ in () }.eraseToAnyPublisher(),
             settings.$menuBarLimits.map { _ in () }.eraseToAnyPublisher(),
             settings.$menuBarShowUsage.map { _ in () }.eraseToAnyPublisher(),
+            settings.$menuBarWindowNames.map { _ in () }.eraseToAnyPublisher(),
             settings.$menuBarLabels.map { _ in () }.eraseToAnyPublisher(),
             settings.$menuBarWaitingCount.map { _ in () }.eraseToAnyPublisher(),
             settings.$menuBarFiveHourMarker.map { _ in () }.eraseToAnyPublisher(),

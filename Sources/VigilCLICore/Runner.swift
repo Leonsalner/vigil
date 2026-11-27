@@ -59,12 +59,15 @@ public struct CLIRunner {
         Usage:
           vigil limits [<account|provider>…] [--full] [--json]
                                                       Limits and pace per account (cached values if Vigil isn't running);
-                                                      --full adds both pace projections per limit
+                                                      --full adds both pace projections per limit;
+                                                      names: \(CLIAccounts.filterNames.joined(separator: ", "))
+                                                      (codex or claude alone means both accounts)
           vigil reset <codex|codex1|codex2> [--force] [--json]
                                                       Ask to use a banked reset (refresh up to 60 s, prompt up to 10 min);
                                                       --force needs the opt-in switch in Settings › Accounts
-          vigil refresh [--account <id>] [--wait] [--json]
-                                                      Refresh now (15 s cooldown); --wait waits up to 60 s, then prints limits
+          vigil refresh [<account|provider>…] [--wait] [--json]
+                                                      Refresh now (15 s cooldown); same names as limits; --wait waits up to 60 s,
+                                                      then prints those limits
           vigil status [--json]                       Whether Vigil keeps the Mac awake, agent counts, T3 health,
                                                       any pending sleep request
           vigil sleep now                             Put the Mac to sleep after a 15 s countdown
@@ -76,6 +79,9 @@ public struct CLIRunner {
                                                       number is minutes)
           vigil hold until <time>                     Keep it awake until 18:30 or 6:30pm (a time already past
                                                       today means tomorrow)
+          vigil hold <duration|until <time>> --sleep|--no-sleep
+                                                      Sleep (or not) when this timed hold ends, if you're away and
+                                                      agents are done; overrides Settings for this hold
           vigil hold status                           The current hold and when it ends
           vigil hold cancel                           End the hold and return to Automatic
 
@@ -85,7 +91,7 @@ public struct CLIRunner {
         A hold is the same one the panel's Keep awake menu sets; a new hold replaces the current
         one. The battery cutoff setting still applies.
 
-        Accounts: \(CLIAccounts.all.joined(separator: ", "))
+        Accounts: \(CLIAccounts.all.joined(separator: ", ")) (agy is short for antigravity)
         Exit codes: 0 ok · 1 usage error · 2 Vigil not running · 3 refused
         Path: \(executablePath)
 
@@ -107,25 +113,28 @@ public struct CLIRunner {
             case "--json": json = true
             case "--full" where command == "limits": full = true
             case "--wait" where command == "refresh": wait = true
+            // Still accepted, though no longer in the help: one exact id (`codex` is Codex 1 only).
             case "--account" where command == "refresh":
-                guard let value = rest.first, CLIAccounts.all.contains(value) else {
-                    return usageError("--account needs one of: \(CLIAccounts.all.joined(separator: ", "))")
+                guard let value = rest.first.map(CLIAccounts.canonical), CLIAccounts.all.contains(value) else {
+                    return usageError("--account needs one of: \(CLIAccounts.all.joined(separator: ", ")) (or agy)")
                 }
                 account = value
                 rest.removeFirst()
             case "--help", "-h": return CLIResult(stdout: usage, code: CLIExit.ok)
-            case let name where command == "limits" && !name.hasPrefix("-"):
+            case let name where (command == "limits" || command == "refresh") && !name.hasPrefix("-"):
                 guard let matches = CLIAccounts.matching(name) else {
-                    return CLIResult(stderr: "vigil: Unknown name \(name); valid names: \(CLIAccounts.filterNames.joined(separator: ", "))\n", code: CLIExit.notRunning)
+                    return CLIResult(stderr: "vigil: Unknown name \(name); valid names: \(CLIAccounts.filterNames.joined(separator: ", "))\n",
+                                     code: CLIExit.usage)
                 }
                 filters += matches
             default: return usageError("Unknown option \(flag)")
             }
         }
+        if account != nil, !filters.isEmpty { return usageError("Use account names or --account, not both") }
         switch command {
         case "--help", "-h", "help": return CLIResult(stdout: usage, code: CLIExit.ok)
         case "limits": return limits(json: json, full: full, filters: filters)
-        case "refresh": return refresh(account: account, wait: wait, json: json)
+        case "refresh": return refresh(account: account, names: filters, wait: wait, json: json)
         case "status": return status(json: json)
         default: return usageError("Unknown command \(command)")
         }
@@ -176,19 +185,27 @@ public struct CLIRunner {
         }
     }
 
-    func refresh(account: String?, wait: Bool, json: Bool) -> CLIResult {
-        let report: RefreshReport
-        switch call(CLIRequest(.refresh, account: account)) {
-        case .response(let response):
-            guard let refresh = response.refresh else { return CLIResult(stderr: "vigil: empty response\n", code: CLIExit.notRunning) }
-            report = refresh
-        case .failed(let message, let code): return CLIResult(stderr: "vigil: \(message)\n", code: code)
-        case .notRunning: return CLIResult(stderr: Self.notRunningText, code: CLIExit.notRunning)
+    /// `names` are account ids from `CLIAccounts.matching`: one request each, in display order,
+    /// merged into one report. No names and no `account` refreshes every account in one request.
+    func refresh(account: String?, names: [String] = [], wait: Bool, json: Bool) -> CLIResult {
+        let ids: [String?] = if let account { [account] } else if names.isEmpty { [nil] } else { CLIAccounts.all.filter(names.contains) }
+        var report = RefreshReport(started: [], skipped: [])
+        for id in ids {
+            switch call(CLIRequest(.refresh, account: id)) {
+            case .response(let response):
+                guard let refresh = response.refresh else { return CLIResult(stderr: "vigil: empty response\n", code: CLIExit.notRunning) }
+                report.started += refresh.started
+                report.skipped += refresh.skipped
+            case .failed(let message, let code): return CLIResult(stderr: "vigil: \(message)\n", code: code)
+            case .notRunning: return CLIResult(stderr: Self.notRunningText, code: CLIExit.notRunning)
+            }
         }
-        let code = report.started.isEmpty ? CLIExit.refused : CLIExit.ok
-        guard wait, !report.started.isEmpty else {
+        let passiveOnly = report.started.isEmpty && !report.skipped.isEmpty && report.skipped.allSatisfy { $0.reason == "passive" }
+        guard wait, !report.started.isEmpty || passiveOnly else {
+            let code = report.started.isEmpty ? CLIExit.refused : CLIExit.ok
             return CLIResult(stdout: json ? Self.encode(report) : CLIText.refresh(report), code: code)
         }
+        let pending = passiveOnly ? report.skipped.map(\.account) : report.started
         let deadline = now().addingTimeInterval(waitLimit)
         var latest: LimitsReport?
         repeat {
@@ -203,14 +220,16 @@ public struct CLIRunner {
                 return CLIResult(stderr: "vigil: empty response\n", code: CLIExit.notRunning)
             }
             latest = limits
-            if !limits.accounts.contains(where: { report.started.contains($0.id) && $0.refreshing }) { break }
+            if !limits.accounts.contains(where: { pending.contains($0.id) && $0.refreshing }) { break }
         } while now() < deadline
-        let limits = latest.map { render($0, json: json) } ?? ""
+        // Named accounts print only themselves, as `limits <names>` does.
+        if !names.isEmpty { latest?.accounts.removeAll { !names.contains($0.id) } }
+        let limits = latest.map { render($0, json: json, filters: names) } ?? ""
         if json {
             let both = WaitOutput(refresh: report, limits: latest)
-            return CLIResult(stdout: Self.encode(both), code: code)
+            return CLIResult(stdout: Self.encode(both), code: CLIExit.ok)
         }
-        return CLIResult(stdout: CLIText.refresh(report) + "\n" + limits, code: code)
+        return CLIResult(stdout: CLIText.refresh(report) + "\n" + limits, code: CLIExit.ok)
     }
 
     private struct WaitOutput: Encodable {
@@ -243,6 +262,8 @@ public struct CLIRunner {
         if account == "claude" || account == "claude1" || account == "claude2" {
             return CLIResult(stderr: "Claude has no banked resets\n", code: 2)
         }
+        if CLIAccounts.canonical(account) == "antigravity" { return CLIResult(stderr: "Antigravity has no banked resets\n", code: 2) }
+        if account == "devin" { return CLIResult(stderr: "Devin has no banked resets\n", code: 2) }
         guard ["codex", "codex1", "codex2"].contains(account) else {
             return CLIResult(stderr: "vigil: Unknown name \(account); name one Codex account: codex, codex1, codex2\n", code: 2)
         }
@@ -291,6 +312,16 @@ public struct CLIRunner {
     func holdCommand(_ arguments: [String]) -> CLIResult {
         if let word = arguments.first, ["--help", "-h", "help"].contains(word) { return CLIResult(stdout: usage, code: CLIExit.ok) }
         var request = CLIRequest(.hold, hold: .start)
+        // PS1a: `--sleep` / `--no-sleep` may go anywhere; strip them before reading the duration or time.
+        let sleep = arguments.contains("--sleep"), noSleep = arguments.contains("--no-sleep")
+        let arguments = arguments.filter { $0 != "--sleep" && $0 != "--no-sleep" }
+        if sleep, noSleep { return usageError("Use --sleep or --no-sleep, not both") }
+        if sleep || noSleep {
+            guard let first = arguments.first, first != "cancel", first != "status" else {
+                return usageError("--sleep and --no-sleep need a timed hold: a duration or until <time>")
+            }
+            request.sleepAtEnd = sleep
+        }
         switch arguments.first {
         case nil: break
         case "cancel", "status":
@@ -343,9 +374,10 @@ public enum CLIText {
         for account in report.accounts {
             var name = account.id
             if let instances = account.t3Instances, !instances.isEmpty { name += " (T3: \(instances.joined(separator: ", ")))" }
-            if compactEmpty, account.windows.isEmpty {
+            if compactEmpty, account.windows.isEmpty, account.unavailableBuckets?.isEmpty != false {
                 let reason = account.status == .disabled ? "off" : account.error?.lowercased() ?? "no reading yet"
-                lines.append("\(account.id) · \(reason)")
+                let age = account.id == "devin" ? account.ageSeconds.map { " · updated \(duration(TimeInterval($0))) ago" } ?? "" : ""
+                lines.append("\(account.id) · \(reason)\(age)")
                 appendBankedResets(account, to: &lines)
                 continue
             }
@@ -355,6 +387,7 @@ public enum CLIText {
             if let error = account.error { parts.append(error) }
             lines.append("\(name) · \(parts.joined(separator: " · "))")
             appendBankedResets(account, to: &lines)
+            for bucket in account.unavailableBuckets ?? [] { lines.append("  \(bucket.displayName): \(bucket.reason)") }
             for window in account.windows {
                 var text = "  \(label(window)) \(percent(window.usedPercent)) used"
                 if let pace = window.pace {
@@ -486,9 +519,11 @@ public enum CLIText {
             let left = holdDuration(report.secondsLeft.map(TimeInterval.init) ?? until.timeIntervalSince(now))
             line = "Keeping awake until \(day)\(formatter.string(from: until)) (\(left)\(action == .status ? " left" : ""))."
         default:
-            return "No hold; Vigil is on Automatic · \(report.reason)\n"
+            let pending = report.sleepPending == true ? "Sleep is pending for when agents finish, if you’re still away.\n" : ""
+            return "No hold; Vigil is on Automatic · \(report.reason)\n" + pending
         }
-        return report.awake ? line + "\n" : "\(line)\nNot holding right now: \(report.reason)\n"
+        let sleep = report.sleepAtEnd == true ? "Sleep is on for when this hold ends, if you’re away and agents are done.\n" : ""
+        return (report.awake ? line + "\n" : "\(line)\nNot holding right now: \(report.reason)\n") + sleep
     }
 
     /// "45 s", "1 min 30 s", "30 min", "1 h 12 min": seconds only under an hour.
@@ -507,6 +542,7 @@ public enum CLIText {
         switch window.kind {
         case "fiveHour": "5h"
         case "weekly": "weekly"
+        case "bucket": window.displayName ?? window.bucketID ?? "bucket"
         default: window.model.map { "\($0) weekly" } ?? "model"
         }
     }

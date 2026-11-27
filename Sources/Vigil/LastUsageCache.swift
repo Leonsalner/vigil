@@ -1,4 +1,5 @@
 import Foundation
+import VigilCLICore
 
 /// The last successful limits per account slot, so a relaunch shows them (dimmed, as cached)
 /// until the first probe answers. Identity-free: no email, organization, account id, credit id
@@ -78,18 +79,24 @@ public final class LastUsageCache {
         /// The CLI version the tooltip shows.
         let version: String?
         let resets: Resets?
+        let antigravity: [AntigravityBucket]?
 
-        init(receivedAt: Date, windows: [Window], version: String? = nil, resets: Resets? = nil) {
+        init(receivedAt: Date, windows: [Window], version: String? = nil, resets: Resets? = nil, antigravity: [AntigravityBucket]? = nil) {
             self.receivedAt = receivedAt
             self.windows = windows
             self.version = version
             self.resets = resets
+            self.antigravity = antigravity
         }
 
         /// Windows still worth showing at `now`; nil when none remain.
         func live(at now: Date) -> Entry? {
             let kept = windows.filter { !$0.isSpent(at: now) }
-            return kept.isEmpty ? nil : Entry(receivedAt: receivedAt, windows: kept, version: version, resets: resets?.live(at: now))
+            let buckets = antigravity?.filter { bucket in
+                if let reset = bucket.resetsAt { return reset > now }
+                return bucket.window.map { LastUsageCache.Window(.fiveHour, $0).isSpent(at: now) == false } ?? true
+            }
+            return kept.isEmpty && (buckets?.isEmpty ?? true) ? nil : Entry(receivedAt: receivedAt, windows: kept, version: version, resets: resets?.live(at: now), antigravity: buckets)
         }
     }
 
@@ -110,8 +117,9 @@ public final class LastUsageCache {
            file.version == File.currentVersion {
             entries = file.accounts.compactMapValues { entry in
                 let windows = entry.windows.filter(\.isValid)
-                guard !windows.isEmpty else { return nil }
-                return Entry(receivedAt: entry.receivedAt, windows: windows, version: entry.version, resets: entry.resets)
+                let buckets = entry.antigravity?.filter { AntigravityBucket.validID($0.id) && ($0.usedPercent.map(UsageWindow.isValidUsedPercent) ?? true) }
+                guard !windows.isEmpty || buckets?.isEmpty == false else { return nil }
+                return Entry(receivedAt: entry.receivedAt, windows: windows, version: entry.version, resets: entry.resets, antigravity: buckets)
             }
         }
     }
@@ -141,6 +149,10 @@ public final class LastUsageCache {
 }
 
 extension LastUsageCache.Entry {
+    init(_ reading: AntigravityUsageReading, visibility: AntigravityVisibility) {
+        self.init(receivedAt: reading.receivedAt, windows: [], antigravity: reading.buckets.filter { visibility.includes($0.limitGroup) })
+    }
+
     init?(_ snapshot: CodexUsageSnapshot) {
         let windows = [(Kind.fiveHour, snapshot.fiveHour), (.weekly, snapshot.weekly)].compactMap { kind, window in
             window.map { LastUsageCache.Window(kind, $0) }

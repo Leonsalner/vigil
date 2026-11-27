@@ -1,4 +1,7 @@
 import Foundation
+import os
+
+private let historyLog = Logger(subsystem: "com.leon.vigil", category: "usage-history")
 
 /// LH1: long local usage history; LF1 forecasts read it. `QuotaHistory` feeds it only fresh,
 /// successful readings with its own segmentation; this type adds the stale/duplicate guards,
@@ -17,7 +20,9 @@ public final class UsageHistory {
     /// Folding keeps this much raw, aligned to the hour, so folding runs about once a day.
     static let foldKeep = 13 * 86_400
     static let summaryRetention = 182 * 86_400
-    static let maxStreams = 16
+    static let maxStreams = 24
+    /// At the cap, a new stream replaces the least recently active one idle at least this long.
+    static let evictAfterIdle = 30 * 86_400
     static let maxObservations = 20_160
     static let maxBins = 20_000
     static let minSpacing = 60
@@ -163,6 +168,8 @@ public final class UsageHistory {
     private(set) var generation = 0
     /// Streams with readings added since the last `takeChanged()`.
     private var changed: Set<QuotaKey> = []
+    /// Streams refused at the cap this launch, so each is logged once.
+    private var refused: Set<QuotaKey> = []
 
     public init(directory: URL, now: @escaping @Sendable () -> Date = Date.init, timeZone: TimeZone = .autoupdatingCurrent) {
         rawURL = directory.appendingPathComponent("usage-history.json")
@@ -208,7 +215,12 @@ public final class UsageHistory {
               window.observedAt <= date.addingTimeInterval(Self.maxAhead) else { return }
         let reset = window.resetsAt.map(\.timeIntervalSince1970)
         if let reset, !reset.isFinite { return }
-        guard raw[key] != nil || stored[key] != nil || streamKeys.count < Self.maxStreams else { return }
+        guard streamKeys.contains(key) || streamKeys.count < Self.maxStreams || evictIdleStream(now: date) else {
+            if refused.insert(key).inserted {
+                historyLog.notice("stream cap reached: not recording \(key.provider, privacy: .public)/\(key.slot, privacy: .public)/\(key.durationMinutes, privacy: .public)/\(key.modelID ?? "-", privacy: .public)")
+            }
+            return
+        }
         let at = Int(observed.rounded(.down))
         let previous = raw[key]?.last.map(Self.point) ?? stored[key]?.last.map(Self.point)
         if let previous, at <= previous.at { return }
@@ -271,6 +283,27 @@ public final class UsageHistory {
     }
 
     private var streamKeys: Set<QuotaKey> { Set(raw.keys).union(stored.keys).union(daily.keys) }
+
+    /// Newest reading, bin or end of a local day with a row, in epoch seconds.
+    private func lastActivity(_ key: QuotaKey) -> TimeInterval {
+        let rows = daily[key]?.map { (Double($0.day) + 1) * 86_400 - Double($0.offsetMinutes) * 60 }.max()
+        return [raw[key]?.last.map { Double($0.at) }, stored[key]?.last.map { Double($0.lastAt) }, rows].compactMap { $0 }.max() ?? -.infinity
+    }
+
+    /// Removes the least recently active stream if it has been idle for `evictAfterIdle`.
+    private func evictIdleStream(now date: Date) -> Bool {
+        let oldest = streamKeys.map { (lastActivity($0), $0) }.min {
+            ($0.0, $0.1.provider, $0.1.slot, $0.1.durationMinutes, $0.1.modelID ?? "")
+                < ($1.0, $1.1.provider, $1.1.slot, $1.1.durationMinutes, $1.1.modelID ?? "")
+        }
+        guard let (last, key) = oldest, last <= date.timeIntervalSince1970 - Double(Self.evictAfterIdle) else { return false }
+        if raw.removeValue(forKey: key) != nil { rawDirty = true }
+        if stored.removeValue(forKey: key) != nil { storedDirty = true }
+        if daily.removeValue(forKey: key) != nil { dailyDirty = true }
+        changed.remove(key)
+        generation += 1
+        return true
+    }
 
     private func prune() {
         let date = Int(now().timeIntervalSince1970.rounded(.down))

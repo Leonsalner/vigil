@@ -10,7 +10,7 @@ struct CommandLineToolSettings: View {
         return FileManager.default.isExecutableFile(atPath: url.path) ? url : nil
     }
 
-    let helper: URL? = Self.helperURL
+    var helper: URL? = Self.helperURL
     @State private var message: String?
 
     var body: some View {

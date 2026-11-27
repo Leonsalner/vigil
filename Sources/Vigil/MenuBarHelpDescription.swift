@@ -18,7 +18,7 @@ public enum MenuBarHelpDescription {
     }
 
     /// Shown under the lines, for whatever they cannot describe.
-    public static let footer = "Hover over Vigil in the menu bar to see reset times and full details."
+    public static let footer = "Hover over Vigil in the menu bar for a short summary; open the panel for reset times and full details."
 
     public static func lines(_ presentation: MenuBarPresentation) -> [Line] {
         var lines: [Line] = []
@@ -53,6 +53,8 @@ public enum MenuBarHelpDescription {
         case .codex2: "Codex 2"
         case .claude: "Claude"
         case .claude2: "Claude 2"
+        case .antigravity: "Antigravity"
+        case .devin: "Devin"
         }
     }
 
@@ -60,7 +62,8 @@ public enum MenuBarHelpDescription {
         switch kind {
         case .fiveHour: "5-hour limit"
         case .weekly: "weekly limit"
-        case .model(let id): "\(slot.modelName ?? id.capitalized) weekly limit"
+        case .model(let id): "\(slot.limitLabel ?? id.capitalized) weekly limit"
+        case .bucket(let id): "\(slot.limitLabel ?? id) limit"
         }
     }
 

@@ -280,4 +280,134 @@ struct UsageHistoryTests {
         #expect(usage.timeZone == .autoupdatingCurrent)
         #expect(QuotaForecaster(usage: usage).timeZone == .autoupdatingCurrent)
     }
+
+    func stream(_ index: Int) -> QuotaKey {
+        QuotaKey(provider: "test", slot: "s\(index < 10 ? "0" : "")\(index)", durationMinutes: 10_080)
+    }
+
+    /// End of t0's local day (+1 h): the last activity of a stream whose newest reading is at t0.
+    let dayEnd = 54_000
+
+    @Test("The stream cap is 24")
+    func streamCap() {
+        defer { cleanup() }
+        #expect(UsageHistory.maxStreams == 24)
+        let clock = HistoryClock()
+        let usage = history(clock)
+        for index in 0..<25 { add(usage, clock, 1, at: 0, key: stream(index)) }
+        #expect(usage.keys == Set((0..<24).map(stream)))
+    }
+
+    @Test("At the cap, a new stream evicts the least recently active stream idle for 30 days")
+    func evictsIdleStream() {
+        defer { cleanup() }
+        let clock = HistoryClock()
+        let usage = history(clock)
+        add(usage, clock, 1, at: 0, key: stream(1))
+        add(usage, clock, 1, at: 0, key: stream(0))
+        add(usage, clock, 1, at: 2 * 86_400, key: stream(2))
+        for index in 3..<24 { add(usage, clock, 1, at: 20 * 86_400, key: stream(index)) }
+        #expect(usage.keys.count == 24)
+
+        // Idle is measured from the end of the last local day with a row, not the reading itself.
+        add(usage, clock, 1, at: dayEnd + 30 * 86_400 - 1, key: stream(24))
+        #expect(!usage.keys.contains(stream(24)) && usage.keys.contains(stream(0)))
+        // Equal activity breaks by key, never by hash order.
+        add(usage, clock, 1, at: dayEnd + 30 * 86_400, key: stream(24))
+        #expect(usage.keys.contains(stream(24)) && !usage.keys.contains(stream(0)) && usage.keys.contains(stream(1)))
+        add(usage, clock, 1, at: dayEnd + 30 * 86_400, key: stream(25))
+        #expect(usage.keys.contains(stream(25)) && !usage.keys.contains(stream(1)))
+        // stream 2 has been idle 28 days, so it stays and the new stream is refused.
+        add(usage, clock, 1, at: dayEnd + 30 * 86_400, key: stream(26))
+        #expect(!usage.keys.contains(stream(26)) && usage.keys.contains(stream(2)))
+        add(usage, clock, 1, at: dayEnd + 32 * 86_400, key: stream(26))
+        #expect(usage.keys.contains(stream(26)) && !usage.keys.contains(stream(2)))
+        add(usage, clock, 1, at: dayEnd + 32 * 86_400, key: stream(27))
+        #expect(usage.keys == Set((3..<27).map(stream)))
+    }
+
+    @Test("At the cap with no idle stream, a new stream is refused and nothing is evicted")
+    func refusesWithoutIdleStream() {
+        defer { cleanup() }
+        let clock = HistoryClock()
+        let usage = history(clock)
+        for index in 0..<24 { add(usage, clock, 1, at: 0, key: stream(index)) }
+        let generation = usage.generation
+        add(usage, clock, 1, at: 10 * 86_400, key: stream(24))
+        #expect(usage.keys == Set((0..<24).map(stream)))
+        #expect(usage.observations(for: stream(24)).isEmpty && usage.generation == generation)
+        #expect(!usage.takeChanged().contains(stream(24)))
+        // Known streams keep recording at the cap.
+        add(usage, clock, 2, at: 10 * 86_400, key: stream(0))
+        #expect(usage.observations(for: stream(0)).map(\.used) == [1, 2])
+    }
+
+    @Test("A stream known only from daily rows is neither refused nor self-evicted at the cap")
+    func dailyOnlyStream() {
+        defer { cleanup() }
+        let clock = HistoryClock()
+        let usage = history(clock)
+        add(usage, clock, 1, at: 0, key: stream(0))
+        // After 26 weeks only its daily row is left, and it is the most idle stream.
+        for index in 1..<24 { add(usage, clock, 1, at: 200 * 86_400, key: stream(index)) }
+        let rows = usage.dailyRows(for: stream(0))
+        #expect(!rows.isEmpty && usage.bins(for: stream(0)).isEmpty && usage.keys.count == 24)
+        let generation = usage.generation
+
+        add(usage, clock, 5, at: 200 * 86_400 + 600, key: stream(0))
+        #expect(usage.observations(for: stream(0)).map(\.used) == [5])
+        #expect(usage.dailyRows(for: stream(0)) == rows && usage.generation == generation)
+        #expect(usage.keys == Set((0..<24).map(stream)))
+    }
+
+    @Test("Eviction removes only that stream's raw, summary and daily rows, persists, and bumps the generation")
+    func evictionScope() throws {
+        defer { cleanup() }
+        let clock = HistoryClock()
+        let usage = history(clock)
+        for at in [0, 600] {
+            add(usage, clock, Double(at / 60), at: at, key: stream(0))
+            add(usage, clock, Double(at / 60), at: at, key: stream(1))
+        }
+        for index in 1..<24 { add(usage, clock, 20, at: 31 * 86_400, key: stream(index)) }
+        let keptBins = usage.bins(for: stream(1)), keptRows = usage.dailyRows(for: stream(1))
+        #expect(!usage.bins(for: stream(0)).isEmpty && !usage.dailyRows(for: stream(0)).isEmpty)
+        #expect(!usage.observations(for: stream(1)).isEmpty && !keptRows.isEmpty)
+        let generation = usage.generation
+
+        add(usage, clock, 1, at: 31 * 86_400 + 600, key: stream(24))
+        #expect(usage.generation == generation + 1)
+        #expect(!usage.keys.contains(stream(0)) && usage.keys.contains(stream(24)))
+        #expect(usage.observations(for: stream(0)).isEmpty && usage.bins(for: stream(0)).isEmpty
+            && usage.dailyRows(for: stream(0)).isEmpty)
+        #expect(usage.bins(for: stream(1)) == keptBins && usage.dailyRows(for: stream(1)) == keptRows)
+        // Unclaimed changes of the evicted stream go with it.
+        #expect(usage.takeChanged() == Set((1..<25).map(stream)))
+
+        let relaunched = history(clock)
+        #expect(relaunched.keys == Set((1..<25).map(stream)))
+        #expect(relaunched.bins(for: stream(1)) == keptBins && relaunched.dailyRows(for: stream(1)) == keptRows)
+        for url in [usage.rawURL, usage.summaryURL, usage.dailyURL] {
+            #expect(!(try String(contentsOf: url, encoding: .utf8)).contains("\"s00\""))
+        }
+    }
+
+    @Test("A corrupted daily offset cannot crash admission at the stream cap")
+    func evictionWithCorruptOffset() throws {
+        defer { cleanup() }
+        let clock = HistoryClock()
+        let day = UsageDailyRollup.day(t0, offsetMinutes: 60)
+        let row = try JSONEncoder().encode(UsageDailyRow(day: day, offsetMinutes: Int.max))
+        let key = try JSONEncoder().encode(stream(0))
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let daily = #"{"v":1,"streams":[{"k":\#(String(decoding: key, as: UTF8.self)),"o":[\#(String(decoding: row, as: UTF8.self))]}]}"#
+        try Data(daily.utf8).write(to: directory.appendingPathComponent("usage-daily.json"))
+
+        clock.set(86_400)
+        let usage = history(clock)
+        #expect(usage.dailyRows(for: stream(0)).first?.offsetMinutes == Int.max)
+        for index in 1..<24 { add(usage, clock, 1, at: 86_400, key: stream(index)) }
+        add(usage, clock, 1, at: 86_400, key: stream(24))
+        #expect(usage.keys == Set((1...24).map(stream)))
+    }
 }

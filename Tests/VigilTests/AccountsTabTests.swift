@@ -122,7 +122,9 @@ struct AccountsTabTests {
             #expect(UsageSection.emptyText(gettingStarted: gettingStarted, allAccountsOff: true)
                 == "Turn on an account in Settings")
         }
-        #expect(UsageSection.emptyText(gettingStarted: true, allAccountsOff: false) == "Usage appears once codex or Claude Code is set up.")
+        #expect(UsageSection.emptyText(gettingStarted: true, allAccountsOff: false) == "Usage appears once codex, Claude Code, agy or Devin is set up.")
+        #expect(UsageSection.emptyText(gettingStarted: false, allAccountsOff: false)
+            == "No usage found. Vigil reads usage locally from codex, Claude Code, agy and Devin when they are installed.")
         // The panel counts "all off" as a usage source, so T3 missing reads "T3 not found".
         let headline = PanelHeadline.make(threads: [], health: .unavailable(error: "missing"), readProblem: .notFound, hasUsageSource: true)
         #expect(headline.kind == .notFound && headline.title != "Getting started")
@@ -131,8 +133,8 @@ struct AccountsTabTests {
 
     @Test("Name placeholders are display names, not raw ids")
     func placeholders() {
-        #expect(AccountRef.allCases.map(\.headingTitle) == ["Codex account 1", "Codex account 2", "Claude account 1", "Claude account 2"])
-        #expect(AccountRef.allCases.map(\.title) == ["Codex 1", "Codex 2", "Claude", "Claude 2"])
+        #expect(AccountRef.allCases.map(\.headingTitle) == ["Codex account 1", "Codex account 2", "Claude account 1", "Claude account 2", "Antigravity", "Devin"])
+        #expect(AccountRef.allCases.map(\.title) == ["Codex 1", "Codex 2", "Claude", "Claude 2", "Antigravity", "Devin"])
         #expect(!AccountRef.allCases.contains { $0.title == $0.rawValue && $0 != .claude })
     }
 
@@ -197,5 +199,83 @@ extension AccountsTabTests {
         #expect(panel.canChooseDirectories && !panel.canChooseFiles)
         #expect(!panel.canCreateDirectories && panel.showsHiddenFiles)
         #expect(!panel.allowsMultipleSelection && panel.directoryURL == directory)
+    }
+}
+
+extension AccountsTabTests {
+    @Test("Settings shows one Add button while an account is off; Setup shows only the switch for Antigravity and Devin")
+    func rowsByPlace() {
+        func rows(_ account: AccountRef, _ place: AccountLayout.Place = .settings, on: Bool, revealed: Bool = false) -> [AccountLayout.Row] {
+            AccountLayout.rows(account, in: place, enabled: on, revealed: revealed)
+        }
+        for account in [AccountRef.codex, .codex2, .claude, .claude2] { #expect(rows(account, on: false) == [.add]) }
+        #expect(rows(.codex, on: true) == [.toggle, .name])
+        #expect(rows(.claude, on: true) == [.toggle, .name])
+        for account in [AccountRef.codex2, .claude2] {
+            #expect(rows(account, on: false, revealed: true) == [.toggle, .folder])
+            #expect(rows(account, on: true) == [.toggle, .name, .folder])
+        }
+        #expect(rows(.antigravity, on: false) == [.add])
+        #expect(rows(.antigravity, on: true) == [.toggle, .name, .groups, .note, .clearHistory])
+        #expect(rows(.devin, on: false) == [.add])
+        #expect(rows(.devin, on: true) == [.toggle, .name, .note, .clearHistory])
+        for account in [AccountRef.antigravity, .devin] {
+            for on in [false, true] { #expect(rows(account, .setup, on: on) == [.toggle]) }
+        }
+    }
+
+    @Test("Add buttons name the account; Add turns it on, or reveals the folder first for a second account without one")
+    func addButtons() {
+        #expect(AccountRef.allCases.map(AccountLayout.addTitle) == [
+            "Add Codex account", "Add second Codex account", "Add Claude account", "Add second Claude account",
+            "Add Antigravity account", "Add Devin account",
+        ])
+        let log = ProbeLog()
+        let tracker = threads(), codexStore = codex(log), claudeStore = claude(log)
+        defer { tracker.stop(); codexStore.stop(); claudeStore.stop() }
+        let settings = SettingsStore(storage: MemoryStorage(), threadStore: tracker, codexStore: codexStore, claudeStore: claudeStore,
+                                     userHome: URL(fileURLWithPath: "/tmp/vigil-settings-verify/home"))
+        let codex1 = Binding(get: { settings.codexEnabled }, set: { settings.codexEnabled = $0 })
+        let codex2 = Binding(get: { settings.codex2Enabled }, set: { settings.codex2Enabled = $0 })
+        #expect(AccountLayout.add(needsFolder: false, enabled: codex1) == .turnedOn && settings.codexEnabled)
+
+        #expect(settings.codex2Folder == nil)
+        #expect(AccountLayout.add(needsFolder: settings.codex2Folder == nil, enabled: codex2) == .revealedFolder)
+        #expect(!settings.codex2Enabled)
+        #expect(settings.setCodex2Folder("~/.codex-work") == nil)
+        #expect(AccountLayout.add(needsFolder: settings.codex2Folder == nil, enabled: codex2) == .turnedOn && settings.codex2Enabled)
+
+        // Off returns to the button and keeps the folder and name.
+        settings.setNickname("Work", for: .codex2)
+        settings.codex2Enabled = false
+        #expect(AccountLayout.rows(.codex2, in: .settings, enabled: settings.codex2Enabled) == [.add])
+        #expect(settings.codex2Folder != nil && settings.nicknames[.codex2] == "Work")
+        settings.codexEnabled = false
+    }
+}
+
+@Suite("Antigravity account status")
+struct AntigravityStatusTests {
+    @Test("Off shows Setup detection or Off; on matches Codex and Claude wording, failures first")
+    func resolveTable() {
+        func status(enabled: Bool = true, detected: Bool? = nil, exists: Bool? = true, failure: AntigravityUsageError? = nil,
+                    snapshot: Bool = false, refreshing: Bool = false, age: TimeInterval? = nil) -> String? {
+            AntigravityStatus.resolve(enabled: enabled, detected: detected, executableExists: exists, failure: failure,
+                                      hasSnapshot: snapshot, isRefreshing: refreshing, age: age)?.text
+        }
+        #expect(status(enabled: false, detected: true) == "Found")
+        #expect(status(enabled: false, detected: false) == "Not found")
+        #expect(status(enabled: false, detected: nil, snapshot: true) == nil)
+        #expect(AccountStatusRow.text(status: nil, enabled: false) == "Off")
+        #expect(status(exists: false) == "Not set up")
+        #expect(status(snapshot: true, age: 120) == "OK · updated \(UsageFormat.age(120)) ago")
+        #expect(status(snapshot: true) == "OK")
+        #expect(status(refreshing: true) == "Reading usage…")
+        #expect(status() == nil)
+        let failed = AntigravityStatus.resolve(enabled: true, detected: true, executableExists: false, failure: .protocolFailure,
+                                               hasSnapshot: true, isRefreshing: true, age: 60)
+        #expect(failed?.text == AntigravityUsageError.protocolFailure.displayMessage && failed?.warning == true)
+        #expect(AntigravityStatus.resolve(enabled: true, detected: nil, executableExists: true, failure: nil,
+                                          hasSnapshot: true, isRefreshing: false, age: nil)?.warning == false)
     }
 }

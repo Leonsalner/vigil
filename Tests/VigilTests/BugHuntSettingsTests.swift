@@ -46,9 +46,9 @@ private struct SettingsRig {
 @Suite("Bug hunt: settings persistence and validation")
 struct BugHuntSettingsTests {
     private func withDefaults(_ body: (UserDefaults) throws -> Void) throws {
-        let suite = "com.leon.vigil.bughunt.\(UUID().uuidString)"
+        let suite = DisposableDefaults.suite("bughunt")
         let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { DisposableDefaults.remove(suite) }
         try body(defaults)
     }
 
@@ -71,7 +71,7 @@ struct BugHuntSettingsTests {
                 #expect(defaults.double(forKey: "waitingGrace") == 900)
                 #expect(defaults.object(forKey: "menuBarLimits") == nil)
                 #expect(defaults.array(forKey: "timedHoldPresets") as? [Int] == [1, 9_999])
-                #expect(SettingsStore.defaultTimedHoldPresets == [15, 30, 60, 120])
+                #expect(r.settings.holdPresets == [.timed(1_800), .timed(3_600)])
             }
         }
     }

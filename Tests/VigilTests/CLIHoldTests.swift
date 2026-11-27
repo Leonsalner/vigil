@@ -163,6 +163,93 @@ struct CLIHoldParsingTests {
     }
 }
 
+/// PS1a: `--sleep` / `--no-sleep` parsing, text and protocol compatibility.
+@Suite("CLI hold --sleep")
+struct CLIHoldSleepFlagTests {
+    typealias P = CLIHoldParsingTests
+
+    func runner(_ send: @escaping (CLIRequest) throws -> CLIResponse) -> CLIRunner {
+        var runner = CLIRunner(send: send, fallbackFolders: { [:] }, executablePath: "/x/vigil", now: { P.now })
+        runner.calendar = P.calendar
+        return runner
+    }
+
+    @Test("The flag goes anywhere after hold; usage errors send nothing")
+    func parsing() {
+        let sent = P.Sent()
+        let cli = runner { request in
+            sent.requests.append(request)
+            return CLIResponse(hold: HoldReport(kind: "automatic", awake: false, reason: "Sleep allowed"))
+        }
+        for arguments in [["hold", "30m", "--sleep"], ["hold", "--no-sleep", "1h", "30m"], ["hold", "1h", "--sleep", "30m"],
+                          ["hold", "until", "6pm", "--sleep"], ["hold", "--no-sleep", "until", "18:30"]] {
+            #expect(cli.run(arguments).code == CLIExit.ok, "\(arguments)")
+        }
+        #expect(sent.requests == [
+            CLIRequest(.hold, hold: .start, seconds: 1800, sleepAtEnd: true),
+            CLIRequest(.hold, hold: .start, seconds: 5400, sleepAtEnd: false),
+            CLIRequest(.hold, hold: .start, seconds: 5400, sleepAtEnd: true),
+            CLIRequest(.hold, hold: .start, until: P.at(day: 2, 18, 0), sleepAtEnd: true),
+            CLIRequest(.hold, hold: .start, until: P.at(day: 2, 18, 30), sleepAtEnd: false),
+        ])
+        sent.requests = []
+        let needsTimed = "vigil: --sleep and --no-sleep need a timed hold: a duration or until <time>\n"
+        for arguments in [["hold", "--sleep"], ["hold", "status", "--sleep"], ["hold", "--no-sleep", "cancel"]] {
+            let result = cli.run(arguments)
+            #expect(result.code == CLIExit.usage && result.stderr.hasPrefix(needsTimed), "\(arguments)")
+        }
+        let both = cli.run(["hold", "30m", "--sleep", "--no-sleep"])
+        #expect(both.code == CLIExit.usage && both.stderr.hasPrefix("vigil: Use --sleep or --no-sleep, not both\n"))
+        #expect(sent.requests.isEmpty)
+        #expect(cli.run(["hold", "--help"]).stdout.contains("--sleep|--no-sleep"))
+    }
+
+    @Test("Conditional lines for sleep at the end and a pending sleep")
+    func text() {
+        let until = P.at(day: 2, 18, 30)
+        let timed = HoldReport(kind: "until", until: until, secondsLeft: 4338, awake: true, reason: "", sleepAtEnd: true, sleepPending: false)
+        let line = "Sleep is on for when this hold ends, if you’re away and agents are done.\n"
+        #expect(runner { _ in CLIResponse(hold: timed) }.run(["hold", "until", "18:30", "--sleep"]).stdout
+                == "Keeping awake until 18:30 (1 h 12 min).\n" + line)
+        #expect(runner { _ in CLIResponse(hold: timed) }.run(["hold", "status"]).stdout == "Keeping awake until 18:30 (1 h 12 min left).\n" + line)
+        var off = timed
+        off.sleepAtEnd = false
+        #expect(runner { _ in CLIResponse(hold: off) }.run(["hold", "status"]).stdout == "Keeping awake until 18:30 (1 h 12 min left).\n")
+        let pending = HoldReport(kind: "automatic", awake: true, reason: "Keeping Mac awake · 1 agent working", sleepPending: true)
+        #expect(runner { _ in CLIResponse(hold: pending) }.run(["hold", "status"]).stdout
+                == "No hold; Vigil is on Automatic · Keeping Mac awake · 1 agent working\nSleep is pending for when agents finish, if you’re still away.\n")
+    }
+
+    /// The 1.0 report shape, as an older CLI decodes it.
+    struct OldHoldReport: Decodable, Equatable {
+        var kind: String
+        var until: Date?
+        var secondsLeft: Int?
+        var awake: Bool
+        var reason: String
+        var cancelled: Bool?
+    }
+
+    @Test("New fields round-trip; old JSON decodes without them; an old decoder ignores them")
+    func compatibility() throws {
+        let request = CLIRequest(.hold, hold: .start, seconds: 90, sleepAtEnd: true)
+        #expect(try CLIJSON.decoder.decode(CLIRequest.self, from: CLIJSON.encoder().encode(request)) == request)
+        let report = HoldReport(kind: "until", until: P.at(day: 2, 18, 30), secondsLeft: 60, awake: true, reason: "r",
+                                sleepAtEnd: true, sleepPending: false)
+        let data = try CLIJSON.encoder().encode(CLIResponse(hold: report))
+        #expect(try CLIJSON.decoder.decode(CLIResponse.self, from: data).hold == report)
+
+        let oldRequest = try CLIJSON.decoder.decode(CLIRequest.self, from: Data(#"{"command":"hold","hold":"start","seconds":90}"#.utf8))
+        #expect(oldRequest == CLIRequest(.hold, hold: .start, seconds: 90) && oldRequest.sleepAtEnd == nil)
+        let oldReport = try CLIJSON.decoder.decode(HoldReport.self, from: Data(#"{"kind":"automatic","awake":false,"reason":"Sleep allowed"}"#.utf8))
+        #expect(oldReport.sleepAtEnd == nil && oldReport.sleepPending == nil)
+
+        struct OldResponse: Decodable { var hold: OldHoldReport? }
+        let old = try CLIJSON.decoder.decode(OldResponse.self, from: data)
+        #expect(old.hold == OldHoldReport(kind: "until", until: P.at(day: 2, 18, 30), secondsLeft: 60, awake: true, reason: "r"))
+    }
+}
+
 /// The app side: the CLI sets, replaces and clears the panel's hold on a running store with fake power.
 @MainActor
 @Suite("CLI hold service")
@@ -227,6 +314,29 @@ struct CLIHoldServiceTests {
                 == "The hold must end within the next 24 h")
         #expect(f.service.handle(CLIRequest(.hold)).error == "hold needs start, cancel or status")
         #expect(f.store.hold == .untilDismissed)
+    }
+
+    @Test("sleepAtEnd: accepted on timed starts, rejected server-side elsewhere without touching the hold")
+    func sleepAtEnd() throws {
+        let f = fixture()
+        defer { f.store.stop() }
+        f.store.hold = .untilDismissed
+        let message = "--sleep and --no-sleep need a timed hold: a duration or until <time>"
+        for request in [CLIRequest(.hold, hold: .start, sleepAtEnd: true), CLIRequest(.hold, hold: .status, sleepAtEnd: true),
+                        CLIRequest(.hold, hold: .cancel, sleepAtEnd: false)] {
+            #expect(f.service.handle(request).error == message)
+        }
+        #expect(f.store.hold == .untilDismissed)
+        let started = try #require(f.service.handle(CLIRequest(.hold, hold: .start, seconds: 1800, sleepAtEnd: true)).hold)
+        #expect(started.sleepAtEnd == true && started.sleepPending == nil && f.store.holdEndSleepOverride == true)
+        let until = try #require(f.service.handle(CLIRequest(.hold, hold: .start, until: f.start.addingTimeInterval(3600), sleepAtEnd: false)).hold)
+        #expect(until.sleepAtEnd == false && f.store.holdEndSleepOverride == false)
+        let setting = try #require(f.service.handle(CLIRequest(.hold, hold: .start, seconds: 60)).hold)
+        #expect(setting.sleepAtEnd == false && f.store.holdEndSleepOverride == nil, "a new hold drops the override; the setting is off")
+        f.store.holdEndSleepEnabled = true
+        #expect(f.service.handle(CLIRequest(.hold, hold: .status)).hold?.sleepAtEnd == true)
+        _ = f.service.handle(CLIRequest(.hold, hold: .start))
+        #expect(f.service.handle(CLIRequest(.hold, hold: .status)).hold?.sleepAtEnd == nil)
     }
 
     @Test("Until a clock time is accepted on the evening before clocks go back, when the next such time is 24.5 h away")

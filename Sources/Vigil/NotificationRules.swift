@@ -128,10 +128,14 @@ public struct NotificationRules {
     /// reads fail, which leaves the agent state untouched.
     public mutating func evaluate(
         groups: [ThreadGroup], healthy: Bool, accounts: [MenuBarAccountInput], hold: KeepAwakeHold,
-        prefs: NotificationPrefs, now: Date
+        prefs: NotificationPrefs, now: Date, hiddenAntigravityBucketIDs: Set<String> = []
     ) -> (post: [VigilNotification], remove: [String]) {
         var post: [VigilNotification] = []
         var remove: [String] = []
+        for id in hiddenAntigravityBucketIDs.sorted() {
+            let key = Self.limitKey(.antigravity, .bucket(id))
+            if limits.removeValue(forKey: key) != nil { remove.append(Self.highID(key)) }
+        }
         if healthy { needsYou(groups, prefs: prefs, now: now, post: &post, remove: &remove) }
         let lowered = lastThreshold.map { prefs.usageThreshold < $0 } ?? false
         lastThreshold = prefs.usageThreshold
@@ -178,6 +182,7 @@ public struct NotificationRules {
         case .fiveHour: "\(account.rawValue):fiveHour"
         case .weekly: "\(account.rawValue):weekly"
         case .model(let id): "\(account.rawValue):model:\(id)"
+        case .bucket(let id): "\(account.rawValue):bucket:\(id)"
         }
     }
 
@@ -292,8 +297,9 @@ public struct NotificationRules {
     }
 
     /// Kept apart from `evaluate` so account changes there don't touch it.
+    /// `sleepPending`: PS1a will sleep the Mac once the agents finish, if the user stays away.
     public mutating func evaluateHoldEnded(
-        _ ended: EndedTimedHold?, decision: KeepAwakeDecision, prefs: NotificationPrefs, now: Date
+        _ ended: EndedTimedHold?, decision: KeepAwakeDecision, prefs: NotificationPrefs, now: Date, sleepPending: Bool = false
     ) -> [VigilNotification] {
         guard let ended, decision.hold, ended.end != notifiedHoldEndedAt else { return [] }
         notifiedHoldEndedAt = ended.end
@@ -301,7 +307,7 @@ public struct NotificationRules {
         return [VigilNotification(
             id: "hold-ended-awake",
             title: ended.summary(decision: decision, now: now),
-            body: "Vigil lets the Mac sleep when they stop."
+            body: sleepPending ? "When they finish, the Mac sleeps if you’re still away." : "Vigil lets the Mac sleep when they stop."
         )]
     }
 

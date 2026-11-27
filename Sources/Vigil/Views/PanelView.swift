@@ -82,7 +82,8 @@ public struct PanelView: View {
 
             ScrollView {
                 UsageSection(
-                    codex: usageStore, claude: claudeUsageStore, claude2: settings.claude2Store,
+                    codex: usageStore, claude: claudeUsageStore, claude2: settings.claude2Store, antigravity: settings.antigravityStore,
+                    devin: settings.devinStore,
                     modelLimits: modelLimits,
                     nicknames: settings.nicknames,
                     claude2Folder: settings.claude2Folder,
@@ -124,7 +125,8 @@ public struct PanelView: View {
         // ⌘R while the panel is open, as the right-click menu's row; skipped during the cooldown.
         .background(
             Button("Refresh Usage") {
-                UsageRefresh.refreshIfAllowed(codex: usageStore, claude: [claudeUsageStore, settings.claude2Store])
+                UsageRefresh.refreshIfAllowed(codex: usageStore, claude: [claudeUsageStore, settings.claude2Store], antigravity: settings.antigravityStore,
+                                              devin: settings.devinStore)
             }
             .keyboardShortcut("r")
             .hidden()
@@ -238,7 +240,8 @@ public struct PanelView: View {
             readProblem: store.readProblem,
             // All accounts off is a choice, not a missing setup, so it never reads as "Getting started".
             hasUsageSource: settings.allAccountsOff
-                || UsageRefresh.hasVisibleSource(codex: usageStore, claude: [claudeUsageStore, settings.claude2Store])
+                || UsageRefresh.hasVisibleSource(codex: usageStore, claude: [claudeUsageStore, settings.claude2Store], antigravity: settings.antigravityStore,
+                                                 devin: settings.devinStore)
         )
     }
 
@@ -361,14 +364,17 @@ public struct PanelView: View {
             Label("T3 · not found", systemImage: "circle")
             Label("Codex · not found", systemImage: "circle")
             Label("Claude Code · not found", systemImage: "circle")
+            Label("Antigravity · not found", systemImage: "circle")
+            Label("Devin · not found", systemImage: "circle")
             Text("Vigil only reads these sources; it never changes them.")
                 .font(.caption)
                 .foregroundStyle(.tertiary)
             PanelActionButton(title: "Check Again") {
                 store.pollNow()
-                UsageRefresh.checkAgain(codex: usageStore, claude: [claudeUsageStore, settings.claude2Store])
+                UsageRefresh.checkAgain(codex: usageStore, claude: [claudeUsageStore, settings.claude2Store], antigravity: settings.antigravityStore,
+                                        devin: settings.devinStore)
             }
-            .help("Look for T3, codex and Claude Code again")
+            .help("Look for T3, codex, Claude Code, agy and Devin again")
             .accessibilityLabel("Check again for T3 and usage accounts")
             .padding(.leading, -4)
         }
@@ -398,7 +404,7 @@ public struct PanelView: View {
         return HStack(spacing: 10) {
             Button {
                 awakeAnchor.popUp(PanelMenus.rightNow(
-                    store: store, presets: SettingsStore.defaultTimedHoldPresets,
+                    store: store, presets: settings.holdPresets,
                     custom: { setCustomHold(shown: true) }
                 ), aligned: .leading)
             } label: {

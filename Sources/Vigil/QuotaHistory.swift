@@ -111,6 +111,32 @@ public final class QuotaHistory {
         forecaster?.update()
     }
 
+    func record(_ reading: AntigravityUsageReading) {
+        prune(at: now())
+        for bucket in reading.buckets {
+            if let window = bucket.window, window.observedAt == reading.receivedAt { append(window, for: bucket.key) }
+        }
+        persist()
+        usage?.commit()
+        forecaster?.update()
+    }
+
+    func clearAntigravity() {
+        clear(provider: "antigravity", slot: "antigravity")
+        usage?.clear(provider: "antigravity", slot: "antigravity")
+        usage?.commit()
+        persist()
+        forecaster?.clear(provider: "antigravity", slot: "antigravity")
+    }
+
+    func clearDevin() {
+        clear(provider: "devin", slot: "devin")
+        usage?.clear(provider: "devin", slot: "devin")
+        usage?.commit()
+        persist()
+        forecaster?.clear(provider: "devin", slot: "devin")
+    }
+
     private func clear(provider: String, slot: String) {
         entries = entries.filter { $0.key.provider != provider || $0.key.slot != slot }
     }

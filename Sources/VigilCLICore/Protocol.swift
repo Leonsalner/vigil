@@ -8,23 +8,37 @@ public enum CLIExit {
     public static let refused: Int32 = 3
 }
 
-/// The four account ids, in display order.
+/// The account ids, in display order.
 public enum CLIAccounts {
-    public static let all = ["codex", "codex2", "claude", "claude2"]
+    public static let all = ["codex", "codex2", "claude", "claude2", "antigravity", "devin"]
 
-    public static let filterNames = ["codex", "codex1", "codex2", "claude", "claude1", "claude2"]
+    public static let filterNames = ["codex", "codex1", "codex2", "claude", "claude1", "claude2", "antigravity", "agy", "devin"]
+
+    /// Short names typed for an account: `agy` is Antigravity's command name.
+    public static func canonical(_ name: String) -> String {
+        name == "agy" ? "antigravity" : name
+    }
 
     public static func matching(_ name: String) -> [String]? {
+        let name = canonical(name)
         switch name {
-        case "codex", "claude": return all.filter { provider(of: $0) == name }
+        case "codex", "claude", "antigravity": return all.filter { provider(of: $0) == name }
         case "codex1": return ["codex"]
         case "claude1": return ["claude"]
-        case "codex2", "claude2": return [name]
+        case "codex2", "claude2", "devin": return [name]
         default: return nil
         }
     }
 
-    public static func provider(of account: String) -> String { account.hasPrefix("claude") ? "claude" : "codex" }
+    public static func provider(of account: String) -> String {
+        switch account {
+        case "codex", "codex2": "codex"
+        case "claude", "claude2": "claude"
+        case "antigravity": "antigravity"
+        case "devin": "devin"
+        default: "unknown"
+        }
+    }
 }
 
 /// One request line from the CLI to the app.
@@ -54,9 +68,12 @@ public struct CLIRequest: Codable, Equatable, Sendable {
     public var seconds: Int?
     /// `hold start`: hold until this time (the CLI resolves the clock time).
     public var until: Date?
+    /// Timed `hold start` only: `--sleep` (true) or `--no-sleep` (false); nil uses the app's setting.
+    public var sleepAtEnd: Bool?
 
     public init(_ command: Command, account: String? = nil, sleep: SleepAction? = nil, thread: String? = nil, cwd: String? = nil,
-                hold: HoldAction? = nil, seconds: Int? = nil, until: Date? = nil, force: Bool? = nil) {
+                hold: HoldAction? = nil, seconds: Int? = nil, until: Date? = nil, force: Bool? = nil, sleepAtEnd: Bool? = nil) {
+        self.sleepAtEnd = sleepAtEnd
         self.force = force
         self.command = command
         self.account = account
@@ -150,8 +167,15 @@ public struct HoldReport: Codable, Equatable, Sendable {
     public var reason: String
     /// `cancel` only: whether a manual hold was active.
     public var cancelled: Bool?
+    /// `until` only: whether the Mac sleeps when this hold ends (if the user is away and agents are done).
+    public var sleepAtEnd: Bool?
+    /// Whether an ended hold's sleep is pending (agents still working, or Vigil's assertion releasing).
+    public var sleepPending: Bool?
 
-    public init(kind: String, until: Date? = nil, secondsLeft: Int? = nil, awake: Bool, reason: String, cancelled: Bool? = nil) {
+    public init(kind: String, until: Date? = nil, secondsLeft: Int? = nil, awake: Bool, reason: String, cancelled: Bool? = nil,
+                sleepAtEnd: Bool? = nil, sleepPending: Bool? = nil) {
+        self.sleepAtEnd = sleepAtEnd
+        self.sleepPending = sleepPending
         self.kind = kind
         self.until = until
         self.secondsLeft = secondsLeft
@@ -275,10 +299,11 @@ public struct AccountLimits: Codable, Equatable, Sendable {
     public var t3Instances: [String]?
     public var windows: [WindowLimits]
     public var bankedResets: BankedResetLimits?
+    public var unavailableBuckets: [UnavailableBucket]?
 
     public init(
         id: String, status: Status, refreshing: Bool = false, lastSuccess: Date? = nil, ageSeconds: Int? = nil,
-        error: String? = nil, t3Instances: [String]? = nil, windows: [WindowLimits] = [], bankedResets: BankedResetLimits? = nil
+        error: String? = nil, t3Instances: [String]? = nil, windows: [WindowLimits] = [], bankedResets: BankedResetLimits? = nil, unavailableBuckets: [UnavailableBucket]? = nil
     ) {
         self.id = id
         self.provider = CLIAccounts.provider(of: id)
@@ -290,14 +315,34 @@ public struct AccountLimits: Codable, Equatable, Sendable {
         self.t3Instances = t3Instances
         self.windows = windows
         self.bankedResets = bankedResets
+        self.unavailableBuckets = unavailableBuckets
+    }
+}
+
+public struct UnavailableBucket: Codable, Equatable, Sendable {
+    public let bucketID: String
+    public let displayName: String
+    public let group: String
+    public let rawWindow: String
+    public let usedPercent: Double?
+    public let resetsAt: Date?
+    public let observedAt: Date
+    public let reason: String
+    public init(bucketID: String, displayName: String, group: String, rawWindow: String, usedPercent: Double?, resetsAt: Date?, observedAt: Date, reason: String) {
+        self.bucketID = bucketID; self.displayName = displayName; self.group = group; self.rawWindow = rawWindow
+        self.usedPercent = usedPercent; self.resetsAt = resetsAt; self.observedAt = observedAt; self.reason = reason
     }
 }
 
 public struct WindowLimits: Codable, Equatable, Sendable {
-    /// `fiveHour`, `weekly` or `model`.
+    /// `fiveHour`, `weekly`, `model` or `bucket`.
     public var kind: String
     /// Model windows only: the provider's model id.
     public var model: String?
+    public var bucketID: String?
+    public var displayName: String?
+    public var group: String?
+    public var rawWindow: String?
     public var usedPercent: Double
     public var windowMinutes: Int
     public var resetsAt: Date?
@@ -307,9 +352,11 @@ public struct WindowLimits: Codable, Equatable, Sendable {
     public var learnedForecast: LearnedForecastInfo?
 
     public init(kind: String, model: String? = nil, usedPercent: Double, windowMinutes: Int, resetsAt: Date?, observedAt: Date,
-                pace: WindowPace? = nil, learnedForecast: LearnedForecastInfo? = nil) {
+                pace: WindowPace? = nil, learnedForecast: LearnedForecastInfo? = nil,
+                bucketID: String? = nil, displayName: String? = nil, group: String? = nil, rawWindow: String? = nil) {
         self.kind = kind
         self.model = model
+        self.bucketID = bucketID; self.displayName = displayName; self.group = group; self.rawWindow = rawWindow
         self.usedPercent = usedPercent
         self.windowMinutes = windowMinutes
         self.resetsAt = resetsAt

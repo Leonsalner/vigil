@@ -116,17 +116,17 @@ struct UntilLidOpensTests {
     @Test("Menu row sits after Until I dismiss; greyed or hidden per protection and lid state")
     func menuRow() throws {
         func row(_ store: ThreadStore) -> MenuNode? {
-            PanelMenus.rightNow(store: store, presets: [15], custom: {}).first { $0.title == "Until lid opens" }
+            PanelMenus.rightNow(store: store, presets: [.timed(900)], custom: {}).first { $0.title == "Until lid opens" }
         }
         let ready = makeStore(lid: Lid())
-        let titles = PanelMenus.rightNow(store: ready, presets: [15], custom: {}).compactMap(\.title)
+        let titles = PanelMenus.rightNow(store: ready, presets: [.timed(900)], custom: {}).compactMap(\.title)
         #expect(Array(titles.prefix(4)) == ["Automatic", "Until I dismiss", "Until lid opens", "For 15 min"])
         let readyRow = try #require(row(ready))
         #expect(readyRow.isEnabled && !readyRow.isChecked)
         readyRow.perform()
         #expect(ready.hold == .untilLidOpens)
         #expect(row(ready)?.isChecked == true)
-        #expect(!PanelMenus.rightNow(store: ready, presets: [15], custom: {}).contains { $0.title == "+15 min" })
+        #expect(!PanelMenus.rightNow(store: ready, presets: [.timed(900)], custom: {}).contains { $0.title == "+15 min" })
 
         let off = try #require(row(makeStore(lid: Lid(), protection: false)))
         #expect(!off.isEnabled)

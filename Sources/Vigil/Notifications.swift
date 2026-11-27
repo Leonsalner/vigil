@@ -235,6 +235,9 @@ public final class Notifier {
             claude.$isEnabled.map { _ in () }.eraseToAnyPublisher(),
             claude.$isPausedAfterActivity.map { _ in () }.eraseToAnyPublisher(),
             settings.claude2Store.$row.map { _ in () }.eraseToAnyPublisher(),
+            settings.antigravityStore.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
+            settings.devinStore.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
+            settings.$devinEnabled.map { _ in () }.eraseToAnyPublisher(),
             settings.claude2Store.$isPausedAfterActivity.map { _ in () }.eraseToAnyPublisher(),
             settings.claude2Store.$isEnabled.map { _ in () }.eraseToAnyPublisher(),
             settings.$notificationsEnabled.map { _ in () }.eraseToAnyPublisher(),
@@ -294,13 +297,17 @@ public final class Notifier {
             MenuBarInputAdapter.account(.codex2, codex, nickname: settings.nicknames[.codex2]),
             MenuBarInputAdapter.account(claude, nickname: settings.nicknames[.claude]),
             MenuBarInputAdapter.account(settings.claude2Store, nickname: settings.nicknames[.claude2]),
+            MenuBarInputAdapter.account(settings.antigravityStore, nickname: settings.nicknames[.antigravity]),
+            MenuBarInputAdapter.account(settings.devinStore, nickname: settings.nicknames[.devin], now: now()),
         ]
         let result = rules.evaluate(
             groups: ThreadGroups.attention(threads.threads), healthy: threads.health.isHealthy,
-            accounts: accounts, hold: threads.hold, prefs: settings.notificationPrefs, now: now()
+            accounts: accounts, hold: threads.hold, prefs: settings.notificationPrefs, now: now(),
+            hiddenAntigravityBucketIDs: settings.antigravityStore.hiddenBucketIDs
         )
         let holdEnded = rules.evaluateHoldEnded(
-            threads.endedTimedHold, decision: threads.keepAwakeDecision, prefs: settings.notificationPrefs, now: now()
+            threads.endedTimedHold, decision: threads.keepAwakeDecision, prefs: settings.notificationPrefs, now: now(),
+            sleepPending: threads.holdEndSleepPending
         )
         let wasIncident = incidentRules.marks
         let incidents = incidentRules.evaluate(

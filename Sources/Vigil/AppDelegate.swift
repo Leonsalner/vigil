@@ -15,6 +15,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     public let store: ThreadStore
     public let usageStore: CodexUsageStore
     public let claudeUsageStore: ClaudeUsageStore
+    public let antigravityUsageStore: AntigravityUsageStore
+    public let devinUsageStore: DevinUsageStore
     /// The optional second Claude account (B49); never started while its setting is off.
     public let claude2UsageStore: ClaudeUsageStore
     public private(set) var settings: SettingsStore!
@@ -48,6 +50,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         self.store = store
         self.usageStore = usageStore
         self.claudeUsageStore = claudeUsageStore
+        self.antigravityUsageStore = AntigravityUsageStore(clock: { ContinuousClock.now }, probe: { throw AntigravityUsageError.executableUnavailable })
+        self.devinUsageStore = DevinUsageStore(read: { _ in .notSetUp })
         self.claude2UsageStore = claude2UsageStore
         super.init()
     }
@@ -59,14 +63,16 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         let lastUsage = LastUsageCache(fileURL: LastUsageCache.defaultURL)
         self.usageStore = CodexUsageStore(history: history, lastUsage: lastUsage)
         self.claudeUsageStore = ClaudeUsageStore(history: history, lastUsage: lastUsage)
+        self.antigravityUsageStore = AntigravityUsageStore(history: history, lastUsage: lastUsage)
+        self.devinUsageStore = DevinUsageStore(history: history, lastUsage: lastUsage)
         self.claude2UsageStore = ClaudeUsageStore(account: .claude2, history: history, lastUsage: lastUsage)
         super.init()
     }
 
     public func applicationDidFinishLaunching(_ notification: Notification) {
         settings = SettingsStore(
-            threadStore: store, codexStore: usageStore, claudeStore: claudeUsageStore, claude2Store: claude2UsageStore,
-            providerStatus: .live()
+            threadStore: store, codexStore: usageStore, claudeStore: claudeUsageStore, claude2Store: claude2UsageStore, antigravityStore: antigravityUsageStore,
+            devinStore: devinUsageStore, providerStatus: .live()
         )
         // The system client becomes the notification center's delegate here, before any click arrives.
         let notificationClient = NotificationClients.make()
@@ -100,6 +106,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         usageStore.start()
         claudeUsageStore.start()
         claude2UsageStore.start()
+        antigravityUsageStore.start()
+        devinUsageStore.start()
         settings.providerStatus.start()
         notifier?.start()
         startCLIService()
@@ -131,7 +139,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     private func startCLIService() {
         let home = FileManager.default.homeDirectoryForCurrentUser
         cliService = CLIService(
-            threads: store, codex: usageStore, claude: [claudeUsageStore, claude2UsageStore],
+            threads: store, codex: usageStore, claude: [claudeUsageStore, claude2UsageStore], antigravity: antigravityUsageStore, devin: devinUsageStore,
             accountFolders: { [weak self] in
                 T3Instances.defaultFolders(userHome: home, codex2: self?.settings.codex2FolderURL, claude2: self?.settings.claude2FolderURL)
             }
@@ -287,6 +295,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
                 self?.usageStore.handleWake()
                 self?.claudeUsageStore.handleWake()
                 self?.claude2UsageStore.handleWake()
+                self?.antigravityUsageStore.handleWake()
+                self?.devinUsageStore.handleWake()
                 self?.menuBarPresenter.update()
             }
             .store(in: &cancellables)
@@ -305,6 +315,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
                 self?.usageStore.stopForTermination()
                 self?.claudeUsageStore.stopForTermination()
                 self?.claude2UsageStore.stopForTermination()
+                self?.antigravityUsageStore.stopForTermination()
+                self?.devinUsageStore.stopForTermination()
                 Darwin.exit(128 + signalNumber)
             }
             source.resume()
@@ -388,10 +400,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         let codex = usageStore, claude = [claudeUsageStore, claude2UsageStore]
         let nodes = PanelMenus.statusItem(
             store: store, settings: settings,
-            canRefresh: UsageRefresh.canRefresh(codex: codex, claude: claude),
-            refreshDisabledReason: UsageRefresh.disabledReason(codex: codex, claude: claude),
+            canRefresh: UsageRefresh.canRefresh(codex: codex, claude: claude, antigravity: self.antigravityUsageStore),
+            refreshDisabledReason: UsageRefresh.disabledReason(codex: codex, claude: claude, antigravity: self.antigravityUsageStore, devin: self.devinUsageStore),
             // Rechecked at action time: the cooldown or a probe may have changed since.
-            refresh: { UsageRefresh.refreshIfAllowed(codex: codex, claude: claude) },
+            refresh: { UsageRefresh.refreshIfAllowed(codex: codex, claude: claude, antigravity: self.antigravityUsageStore, devin: self.devinUsageStore) },
             openSettings: { [weak self] in self?.showSettings() },
             // After the menu finishes tracking, the panel opens with its Custom… row showing.
             custom: { [weak self] in
@@ -405,7 +417,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         )
         let menu = PanelMenuBuilder.menu(nodes)
         let changes = Publishers.MergeMany(
-            [codex.$rows.map { _ in () }.eraseToAnyPublisher()]
+            [codex.$rows.map { _ in () }.eraseToAnyPublisher(), antigravityUsageStore.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
+             devinUsageStore.objectWillChange.map { _ in () }.eraseToAnyPublisher()]
                 + claude.flatMap { store in [
                     store.$row.map { _ in () }.eraseToAnyPublisher(),
                     store.$isPausedAfterActivity.map { _ in () }.eraseToAnyPublisher(),
@@ -414,7 +427,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         let session = StatusMenuSession(
             menu: menu,
             refreshState: {
-                (UsageRefresh.canRefresh(codex: codex, claude: claude), UsageRefresh.disabledReason(codex: codex, claude: claude))
+                (UsageRefresh.canRefresh(codex: codex, claude: claude, antigravity: self.antigravityUsageStore), UsageRefresh.disabledReason(codex: codex, claude: claude, antigravity: self.antigravityUsageStore, devin: self.devinUsageStore))
             },
             changes: changes,
             onClose: { [weak self] in self?.statusItem.menu = nil }
@@ -491,6 +504,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         usageStore.stopForTermination()
         claudeUsageStore.stopForTermination()
         claude2UsageStore.stopForTermination()
+        antigravityUsageStore.stopForTermination()
+        devinUsageStore.stopForTermination()
     }
 }
 
@@ -509,7 +524,7 @@ extension AppDelegate: NSPopoverDelegate {
         // the show animation so no value changes under it.
         guard startsRefresh, popover.isShown else { return }
         store.pollNow()
-        UsageRefresh.userInitiated(codex: usageStore, claude: [claudeUsageStore, claude2UsageStore])
+        UsageRefresh.userInitiated(codex: usageStore, claude: [claudeUsageStore, claude2UsageStore], antigravity: self.antigravityUsageStore, devin: self.devinUsageStore)
     }
 
     public func popoverShouldClose(_ popover: NSPopover) -> Bool {

@@ -7,7 +7,7 @@ enum DeleteHistoryConfirmation {
     static let message = "Delete usage history?"
     static let informative = "Removes the saved readings and summaries from this Mac. This can’t be undone."
 
-    static func makeAlert() -> NSAlert {
+    static func makeAlert(message: String = message, informative: String = informative) -> NSAlert {
         let alert = NSAlert()
         alert.messageText = message
         alert.informativeText = informative
@@ -18,10 +18,10 @@ enum DeleteHistoryConfirmation {
         return alert
     }
 
-    static func present(onConfirm: @escaping @MainActor () -> Void) {
+    static func present(message: String = message, informative: String = informative, onConfirm: @escaping @MainActor () -> Void) {
         guard ModalAlertState.begin(keepsPanelOpen: false) else { return }
         DispatchQueue.main.async {
-            let alert = makeAlert()
+            let alert = makeAlert(message: message, informative: informative)
             let monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
                 guard ResetConfirmation.isEscape(event), event.window === alert.window else { return event }
                 NSApp.stopModal(withCode: .alertFirstButtonReturn)

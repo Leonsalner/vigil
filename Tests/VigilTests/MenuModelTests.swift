@@ -29,6 +29,61 @@ struct MenuModelTests {
         #expect(RightNowHold.timed(900).label == "For 15 min")
     }
 
+    @Test("A clock-time choice holds until the next such time and reads in the locale's clock")
+    func untilClock() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(identifier: "Europe/Berlin"))
+        let choice = RightNowHold.untilClock(hour: 10, minute: 30)
+        let early = try #require(calendar.date(from: DateComponents(year: 2026, month: 11, day: 27, hour: 9)))
+        let late = try #require(calendar.date(from: DateComponents(year: 2026, month: 11, day: 27, hour: 10, minute: 30)))
+        #expect(choice.hold(now: early, calendar: calendar) == .until(early.addingTimeInterval(5_400)))
+        // Already 10:30: tomorrow.
+        #expect(choice.hold(now: late, calendar: calendar) == .until(late.addingTimeInterval(86_400)))
+        #expect(choice.label(calendar: calendar, locale: Locale(identifier: "en_GB")) == "Until 10:30")
+        #expect(RightNowHold.untilClock(hour: 9, minute: 5).label(calendar: calendar, locale: Locale(identifier: "en_GB")) == "Until 9:05")
+        #expect(HoldMinutes.untilText(late.addingTimeInterval(86_400), now: late, calendar: calendar, locale: Locale(identifier: "en_GB")) == "Until tomorrow 10:30")
+    }
+
+    @Test("A clock-time choice on daylight-saving nights keeps Foundation's next-time result")
+    func untilClockDaylightSaving() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(identifier: "Europe/Berlin"))
+        let choice = RightNowHold.untilClock(hour: 2, minute: 30)
+        // Spring forward: 02:00–03:00 is skipped, so 01:55 CET holds until 03:00 CEST, 5 min later.
+        let spring = try #require(calendar.date(from: DateComponents(year: 2026, month: 3, day: 29, hour: 1, minute: 55)))
+        #expect(choice.hold(now: spring, calendar: calendar) == .until(spring.addingTimeInterval(300)))
+        #expect(spring.addingTimeInterval(300) == Date(timeIntervalSince1970: 1_774_746_000))
+        // Fall back: 02:00–03:00 repeats, so 01:55 CEST holds until the first 02:30 (CEST), 35 min later.
+        let autumn = try #require(calendar.date(from: DateComponents(year: 2026, month: 10, day: 25, hour: 1, minute: 55)))
+        #expect(choice.hold(now: autumn, calendar: calendar) == .until(autumn.addingTimeInterval(2_100)))
+        #expect(autumn.addingTimeInterval(2_100) == Date(timeIntervalSince1970: 1_792_888_200))
+    }
+
+    @Test("Presets save as minutes or a 24-hour time; anything else is refused")
+    func presetStorage() {
+        #expect(RightNowHold.timed(1_800).stored == "30")
+        #expect(RightNowHold.untilClock(hour: 9, minute: 5).stored == "9:05")
+        #expect(RightNowHold.untilDismissed.stored == nil && RightNowHold.automatic.stored == nil)
+        #expect(RightNowHold(stored: "30") == .timed(1_800))
+        #expect(RightNowHold(stored: "9:05") == .untilClock(hour: 9, minute: 5))
+        #expect(RightNowHold(stored: "23:59") == .untilClock(hour: 23, minute: 59))
+        for text in ["", "0", "1441", "24:00", "10:60", "10:", ":30", "1:2:3", "-1:30", "ten", "10.5"] {
+            #expect(RightNowHold(stored: text) == nil, "\(text)")
+        }
+    }
+
+    @Test("The shared entry reads minutes or the picked time")
+    func holdEntryChoice() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(identifier: "Europe/Berlin"))
+        let time = try #require(calendar.date(from: DateComponents(year: 2026, month: 11, day: 27, hour: 22, minute: 15, second: 40)))
+        #expect(HoldEntry.choice(until: false, text: "45", time: time, calendar: calendar) == .timed(2_700))
+        #expect(HoldEntry.choice(until: false, text: "0", time: time, calendar: calendar) == nil)
+        #expect(HoldEntry.choice(until: true, text: "junk", time: time, calendar: calendar) == .untilClock(hour: 22, minute: 15))
+        let next = try #require(calendar.date(from: DateComponents(year: 2026, month: 11, day: 27, hour: 23)))
+        #expect(HoldEntry.startTime(now: time, calendar: calendar) == next)
+    }
+
     @Test("Custom duration rejects invalid input and starts only from whole minutes 1–1440")
     func customDuration() {
         for text in ["", " ", "0", "1441", "1.5", "-1", "15m", "+15"] {
@@ -73,9 +128,11 @@ struct MenuModelTests {
 
     @Test("Custom duration row renders empty, valid and invalid entries")
     func customHoldRowRenders() throws {
-        for (name, text) in [("empty", ""), ("valid", "45"), ("invalid", "2000")] {
-            let row = CustomHoldRow(panelShown: false, text: text, start: { _ in }, cancel: {})
-                .frame(width: PanelView.width - 2 * PanelView.inset)
+        // The panel's real room for the row: its width less both insets and the text column's leading.
+        let width = PanelView.width - 2 * PanelView.inset - PanelView.textLeading
+        for (name, text) in [("empty", ""), ("valid", "45"), ("tomorrow", "1440"), ("invalid", "2000"), ("until", "")] {
+            let row = CustomHoldRow(panelShown: false, until: name == "until", text: text, start: { _ in }, cancel: {})
+                .frame(width: width)
             let size = try clarityHostedPNG(row, size: CGSize(width: PanelView.width, height: 90), name: "custom-hold-row-\(name)")
             #expect(size.width == PanelView.width)
             // One short row: it fits the panel width and stays compact.
@@ -83,6 +140,10 @@ struct MenuModelTests {
             #expect(fitting.height > 40 && fitting.height < 120)
             #expect(fitting.width <= PanelView.width)
         }
+        // The hint shares the Cancel/Start line; the longest, a 12-hour time, still fits beside the buttons.
+        let buttons = NSHostingView(rootView: HStack(spacing: 8) { Button("Cancel") {}; Button("Start") {} }.controlSize(.small).font(.callout)).fittingSize.width
+        let hint = NSHostingView(rootView: Text("Until tomorrow 10:30 AM").font(.callout)).fittingSize.width
+        #expect(hint + 2 * 8 + buttons <= width)
     }
 
     @Test("Nickname normalization trims, flattens, clips and treats empty as reset")
@@ -100,18 +161,45 @@ struct MenuModelTests {
         #expect(AccountNickname.normalize(String(repeating: "x", count: 23) + " yz") == String(repeating: "x", count: 23))
     }
 
-    @Test("Header labels use the raw id when unset and provider plus nickname when set")
+    @Test("Header labels use the capitalised default name when unset and provider plus nickname when set")
     func headerLabels() {
-        #expect(AccountNickname.headerLabel(for: .codex, nickname: nil) == "codex")
+        #expect(AccountNickname.headerLabel(for: .codex, nickname: nil) == "Codex")
         #expect(AccountNickname.headerLabel(for: .codex2, nickname: "Work") == "Codex · Work")
-        #expect(AccountNickname.headerLabel(for: .claude, nickname: nil) == "claude")
+        #expect(AccountNickname.headerLabel(for: .claude, nickname: nil) == "Claude")
         #expect(AccountNickname.headerLabel(for: .claude, nickname: "Me") == "Claude · Me")
-        #expect(AccountNickname.headerLabel(for: .claude2, nickname: nil) == "claude2")
+        #expect(AccountNickname.headerLabel(for: .claude2, nickname: nil) == "Claude 2")
         #expect(AccountNickname.headerLabel(for: .claude2, nickname: "Home") == "Claude · Home")
-        #expect(AccountRef.allCases == [.codex, .codex2, .claude, .claude2])
-        #expect(AccountRef.allCases.map(\.provider) == [.codex, .codex, .claude, .claude])
+        #expect(AccountRef.allCases == [.codex, .codex2, .claude, .claude2, .antigravity, .devin])
+        #expect(AccountRef.allCases.map(\.defaultName) == ["Codex", "Codex 2", "Claude", "Claude 2", "Antigravity", "Devin"])
+        #expect(AccountRef.allCases.map(\.rawValue) == ["codex", "codex2", "claude", "claude2", "antigravity", "devin"])
+        #expect(AccountRef.allCases.map(\.provider) == [.codex, .codex, .claude, .claude, .antigravity, .devin])
         #expect(AccountRef(ClaudeAccountID.claude2) == .claude2 && AccountRef(rawValue: "claude2") == .claude2)
         #expect(AccountRef(CodexAccountID.codex) == .codex && AccountRef(CodexAccountID.codex2) == .codex2)
+    }
+
+    @Test func displayNameComparisonAndParity() {
+        for account in AccountRef.allCases {
+            for empty in [nil, "", "  "] as [String?] {
+                #expect(AccountNickname.displayLabel(for: account, nickname: empty) == account.defaultName)
+                #expect(MenuBarReadoutFormatter.accountHeading(.init(account: account, nickname: empty)) == account.defaultName)
+            }
+            let provider = account.provider.displayName
+            let cases = [provider, account.rawValue, account.title, provider + " account 2", provider.lowercased() + " xyz"]
+            for nickname in cases {
+                let display = AccountNickname.displayLabel(for: account, nickname: nickname)
+                #expect(display == AccountNickname.normalize(nickname))
+                #expect(AccountNickname.headerLabel(for: account, nickname: nickname) == display)
+                #expect(MenuBarReadoutFormatter.accountHeading(.init(account: account, nickname: nickname)) == display)
+            }
+            #expect(AccountNickname.displayLabel(for: account, nickname: "Work") == provider + " · Work")
+            #expect(AccountNickname.displayLabel(for: account, nickname: "!!!") == provider + " · !!!")
+            #expect(AccountNickname.displayLabel(for: account, nickname: "🧑‍💻") == provider + " · 🧑‍💻")
+        }
+        for nickname in ["codex1", "Codex 1", "Códex 2", "  Códex\t 2  ", "C.O.D.E.X", "codex xyz"] {
+            #expect(AccountNickname.displayLabel(for: .codex2, nickname: nickname) == MenuBarText.sanitize(AccountNickname.normalize(nickname)!))
+        }
+        #expect(AccountNickname.displayLabel(for: .claude, nickname: "Fable") == "Claude · Fable")
+        #expect(AccountNickname.displayLabel(for: .codex, nickname: "Work") == AccountNickname.displayLabel(for: .codex2, nickname: "Work"))
     }
 
     // MARK: 1.0d readout controls and the status item menu
@@ -200,7 +288,7 @@ struct MenuModelTests {
         #expect(gear.map { $0.title ?? "—" } == ["Settings…", "—", "Quit Vigil"])
         #expect(gear.allSatisfy { $0.shortcut.isEmpty })
         let rightNow = PanelMenus.rightNow(store: threads,
-                                          presets: SettingsStore.defaultTimedHoldPresets, custom: {})
+                                          presets: SettingsStore.defaultHoldPresets, custom: {})
         #expect(root[0].children.map { $0.title ?? "—" } == rightNow.map { $0.title ?? "—" })
         find(tree(), "Settings…")?.perform()
         find(gear, "Settings…")?.perform()

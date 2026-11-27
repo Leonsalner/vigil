@@ -181,6 +181,32 @@ final class ProbeProcess: @unchecked Sendable {
         return Data(line)
     }
 
+    /// A bounded JSON document, including an unterminated EOF tail; existing NDJSON callers
+    /// continue to use nextLine(). The caller waits for the leader's exit status as well.
+    func documentAtEOF() throws -> Data? {
+        var bytes = [UInt8](repeating: 0, count: 16_384)
+        while true {
+            let count = read(stdoutFD, &bytes, bytes.count)
+            if count > 0 {
+                totalStdout += count
+                stdoutBuffer.append(bytes, count: count)
+                guard totalStdout <= limits.maxStdoutBytes, stdoutBuffer.count <= limits.maxLineBytes else { throw Failure.oversize }
+            } else if count == 0 { return stdoutBuffer }
+            else if errno == EINTR { continue }
+            else if errno == EAGAIN { return nil }
+            else { throw Failure.ioFailure }
+        }
+    }
+
+    /// Observe without reaping: cleanup still owns group termination and exact-child reaping.
+    var exitCode: Int32? {
+        stateLock.lock(); let current = pid; stateLock.unlock()
+        guard current > 0 else { return nil }
+        var info = siginfo_t()
+        guard waitid(P_PID, id_t(current), &info, WEXITED | WNOHANG | WNOWAIT) == 0, info.si_pid == current else { return nil }
+        return info.si_code == CLD_EXITED ? info.si_status : -1
+    }
+
     func drainStderr() {
         var bytes = [UInt8](repeating: 0, count: 4096)
         guard let budget = limits.maxStderrDrainBytes else {

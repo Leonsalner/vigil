@@ -106,12 +106,12 @@ func clarityPNG<V: View>(_ view: V, _ name: String, scale: Double = 1) throws ->
 
 /// AppKit-backed List/Form cannot be captured by ImageRenderer; keep the host window hidden.
 @MainActor
-func clarityHostedPNG<V: View>(_ view: V, size: CGSize, name: String) throws -> CGSize {
+func clarityHostedPNG<V: View>(_ view: V, size: CGSize, name: String, appearance: NSAppearance.Name = .aqua) throws -> CGSize {
     let host = NSHostingView(rootView: view)
     let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled], backing: .buffered, defer: false)
     window.contentView = host
     host.frame = NSRect(origin: .zero, size: size)
-    window.appearance = NSAppearance(named: .aqua)
+    window.appearance = NSAppearance(named: appearance)
     host.layoutSubtreeIfNeeded()
     host.displayIfNeeded()
     let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
@@ -432,6 +432,27 @@ extension SettingsViewTests {
 
 
 extension SettingsViewTests {
+    @Test("Antigravity Add offers only Highest until buckets are read, then the visible windowed buckets")
+    func antigravityAdditions() {
+        let f = ClarityFixture()
+        let store = AntigravityUsageStore(clock: { .now }, probe: { .init(buckets: [], receivedAt: Date()) })
+        let settings = SettingsStore(storage: ClarityStorage.upgraded(), threadStore: f.threads, codexStore: f.codex,
+                                     claudeStore: f.claude, antigravityStore: store)
+        defer { store.stop(); f.stop() }
+        let list = MenuBarLimitList(settings: settings, claude: f.claude, claude2: settings.claude2Store, antigravity: store)
+        #expect(list.additions(for: .antigravity) == [MenuBarLimit(.antigravity, .highest)])
+        let at = Date()
+        func bucket(_ id: String, _ raw: String, _ group: String) -> AntigravityBucket {
+            .init(id: id, name: "Synthetic", group: group, description: "Fixture", rawWindow: raw, usedPercent: 25,
+                  resetsAt: at.addingTimeInterval(3600), observedAt: at)
+        }
+        store.seedForPreview(.init(buckets: [bucket("gemini-5h", "5h", "Gemini"), bucket("gemini-weekly", "weekly", "Gemini"),
+                                             bucket("gemini-argon-wtu-weekly", "weekly", "Argon"), bucket("3p-5h", "5h", "Claude and GPT"),
+                                             bucket("future", "later", "Gemini")], receivedAt: at))
+        #expect(Set(list.additions(for: .antigravity)) == Set([MenuBarLimit(.antigravity, .highest)] + ["gemini-5h", "gemini-weekly", "gemini-argon-wtu-weekly"]
+            .map { MenuBarLimit(.antigravity, .window(.bucket($0))) }), "shared is hidden by default; an unknown window is unavailable")
+    }
+
     @Test("Model reports disappearing and returning never remove a saved list row or rule")
     func limitListModelReports() async {
         let f = ClarityFixture()
@@ -440,7 +461,7 @@ extension SettingsViewTests {
         f.settings.toggle(model)
         f.settings.setRule(.atLeast75, for: model)
         let saved = MenuBarLimit.storageValue(f.settings.menuBarLimits)
-        let list = MenuBarLimitList(settings: f.settings, claude: f.claude, claude2: f.settings.claude2Store)
+        let list = MenuBarLimitList(settings: f.settings, claude: f.claude, claude2: f.settings.claude2Store, antigravity: f.settings.antigravityStore)
         #expect(list.detail(for: model) == "Not reported now")
         await f.read()
         #expect(list.detail(for: model) == nil)
@@ -473,5 +494,59 @@ extension SettingsViewTests {
         }
         #expect(MenuBarLimitList.defaultRuleLabel(.always) == "Default (Always)")
         #expect(MenuBarLimitList.ruleFooter == "Each limit uses the Show usage setting above unless you pick its own rule here.")
+    }
+}
+
+@MainActor
+@Suite("Quota row alignment")
+struct QuotaRowAlignmentTests {
+    private let now = Date(timeIntervalSince1970: 1_800_000_000)
+    private func row(_ title: String, stale: Bool = false) -> UsageWindowRow {
+        UsageWindowRow(account: "antigravity", item: UsageWindowItem(id: "test", label: title,
+            window: UsageWindow(durationMinutes: 10_080, usedPercent: 100, resetsAt: now.addingTimeInterval(500_000), observedAt: now), retainedAge: stale ? 3_600 : nil),
+            now: now, provider: "antigravity", slot: "antigravity")
+    }
+    @Test func fitBoundaryAndRightEdge() throws {
+        func render(_ title: String, width: CGFloat) throws -> NSBitmapImageRep {
+            let renderer = ImageRenderer(content: row(title).frame(width: width).environment(\.colorScheme, .light).background(Color.white))
+            let image = try #require(renderer.nsImage)
+            return try #require(image.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:)))
+        }
+        let short = try render("Gemini · weekly", width: 348)
+        let long = try render("An exceptionally long Antigravity family with a weekly quota", width: 348)
+        #expect(short.pixelsHigh == long.pixelsHigh)
+        #expect(short.pixelsWide == 348 && long.pixelsWide == 348)
+        // The percentage and right edge of the bar stay at exactly the same pixels.
+        for y in 0..<short.pixelsHigh {
+            for x in (short.pixelsWide - 40)..<short.pixelsWide {
+                #expect(short.colorAt(x: x, y: y) == long.colorAt(x: x, y: y))
+            }
+        }
+        let narrow = try render("An exceptionally long Antigravity family", width: 90)
+        #expect(narrow.pixelsHigh > short.pixelsHigh)
+        for size in [DynamicTypeSize.large, .xLarge, .accessibility1] {
+            for width in [CGFloat(348), 180] {
+                let content = VStack {
+                    row("A long Antigravity family · weekly")
+                    row("A retained family · weekly", stale: true)
+                    Text("Other limit · Window unknown: Unavailable").font(.caption)
+                    Text("Probe timed out").font(.caption)
+                }.frame(width: width).environment(\.dynamicTypeSize, size)
+                _ = try clarityHostedPNG(content, size: CGSize(width: width, height: 240), name: "quota-polish-\(size)-\(width)")
+            }
+        }
+    }
+}
+
+extension SettingsViewTests {
+    @Test("Devin Add offers only Weekly")
+    func devinAdditions() {
+        let f = ClarityFixture()
+        defer { f.stop() }
+        let list = MenuBarLimitList(settings: f.settings, claude: f.claude, claude2: f.settings.claude2Store, antigravity: f.settings.antigravityStore)
+        let weekly = MenuBarLimit(.devin, .window(.weekly))
+        #expect(list.additions(for: .devin) == [weekly])
+        f.settings.toggle(weekly)
+        #expect(list.additions(for: .devin).isEmpty)
     }
 }

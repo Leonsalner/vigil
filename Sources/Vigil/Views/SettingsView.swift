@@ -136,15 +136,17 @@ struct SettingsView: View {
         } footer: {
             Text("Tracking is lost when Vigil can’t read T3 or doesn’t recognise an agent. Low battery mode can shorten both.").settingsFooter()
         }
+        HoldPresetsSection(settings: settings)
         Section {
             Toggle("Put the Mac to sleep when agents finish", isOn: $settings.sleepWhenAgentsFinish)
+            Toggle("Put the Mac to sleep when a timed hold ends", isOn: $settings.sleepWhenHoldEnds)
             Toggle("Sleep when Vigil lets go with the lid closed", isOn: $settings.sleepOnLidClosedRelease)
                 .disabled(!settings.closedLidProtection)
             Toggle("Let agents put the Mac to sleep", isOn: $settings.agentSleep)
         } header: {
             Text("Sleep")
         } footer: {
-            Text("When agents finish and you’re away, Vigil waits until the screen is off and no agent needs you or audio plays. Agents can also run vigil sleep: a 15 s countdown, cancelled by keyboard or mouse input.").settingsFooter()
+            Text("When agents finish, or a timed hold ends, and you’re away, Vigil waits until the screen is off and no agent needs you or audio plays. vigil hold … --sleep or --no-sleep overrides the hold setting for one hold. Agents can also run vigil sleep: a 15 s countdown, cancelled by keyboard or mouse input.").settingsFooter()
         }
         Section {
             picker("Let the Mac sleep below", ThreadStore.availableBatteryThresholds, $settings.batteryThreshold, label: MenuLabels.percent)
@@ -172,11 +174,13 @@ struct SettingsView: View {
     @ViewBuilder private var menuBar: some View {
         Section {
             MenuBarSettingsPreview(settings: settings, threads: settings.threadStore,
-                                   codex: settings.codexStore, claude: settings.claudeStore, claude2: settings.claude2Store)
+                                   codex: settings.codexStore, claude: settings.claudeStore, claude2: settings.claude2Store, antigravity: settings.antigravityStore,
+                                   devin: settings.devinStore)
                 .frame(maxWidth: .infinity)
                 .overlay(alignment: .trailing) {
                     MenuBarReadingHelpButton(settings: settings, threads: settings.threadStore, codex: settings.codexStore,
-                                             claude: settings.claudeStore, claude2: settings.claude2Store)
+                                             claude: settings.claudeStore, claude2: settings.claude2Store, antigravity: settings.antigravityStore,
+                                             devin: settings.devinStore)
                 }
         }
         Section {
@@ -188,7 +192,7 @@ struct SettingsView: View {
         }
         Section {
             picker("Show usage", MenuBarShowUsage.allCases, $settings.menuBarShowUsage, label: \.label)
-            MenuBarLimitList(settings: settings, claude: settings.claudeStore, claude2: settings.claude2Store)
+            MenuBarLimitList(settings: settings, claude: settings.claudeStore, claude2: settings.claude2Store, antigravity: settings.antigravityStore)
             picker("Also show others", MenuBarHighestAlso.allCases, $settings.menuBarHighestAlso, label: \.label)
                 .disabled(!settings.menuBarLimits.keys.contains { $0.kind == .highest })
         } header: {
@@ -196,22 +200,9 @@ struct SettingsView: View {
         } footer: {
             Text(MenuBarLimitList.ruleFooter).settingsFooter()
         }
+        MenuBarMarkersSection(settings: settings, antigravity: settings.antigravityStore)
         Section {
-            picker("Show markers on", MenuBarMarkerScope.allCases, $settings.menuBarMarkerScope, label: \.label)
-            Toggle("Show 5-hour marker", isOn: $settings.menuBarFiveHourMarker)
-                .disabled(!settings.menuBarLimits.keys.contains { $0.kind == .highest || $0.kind == .window(.fiveHour) })
-            Toggle("Show weekly marker", isOn: $settings.menuBarWeeklyMarker)
-                .disabled(!settings.menuBarLimits.keys.contains {
-                    if case .window(.fiveHour) = $0.kind { return false }
-                    return true
-                })
-            if settings.menuBarFiveHourMarker || settings.menuBarWeeklyMarker {
-                picker("Marker position", MenuBarMarkerPosition.allCases, $settings.menuBarMarkerPosition, label: \.label)
-            }
-        } header: {
-            Text("Markers")
-        }
-        Section {
+            picker("Limit names", MenuBarWindowNames.allCases, $settings.menuBarWindowNames, label: \.label)
             picker("Account labels", MenuBarLabelStyle.allCases, $settings.menuBarLabels, label: \.label)
             picker("Badge position", MenuBarCodexMarker.allCases, $settings.menuBarCodexMarker, label: \.label)
                 .disabled(settings.menuBarLabels == .plainText)
@@ -232,47 +223,153 @@ struct SettingsView: View {
     }
 }
 
-/// Each account is a native section; its switch reveals the details.
+struct MenuBarMarkersSection: View {
+    @ObservedObject var settings: SettingsStore
+    @ObservedObject var antigravity: AntigravityUsageStore
+
+    static func canUseMarker(
+        _ kind: MenuBarWindowKind,
+        limits: Set<MenuBarLimit>,
+        antigravityBuckets: [AntigravityBucket]
+    ) -> Bool {
+        limits.contains { limit in
+            switch limit.kind {
+            case .highest:
+                return true
+            case .window(.fiveHour):
+                return kind == .fiveHour
+            case .window(.weekly), .window(.model):
+                return kind == .weekly
+            case .window(.bucket(let id)):
+                guard let bucket = antigravityBuckets.first(where: { $0.id == id }) else { return false }
+                return bucket.durationMinutes == (kind == .fiveHour ? 300 : 10_080)
+            }
+        }
+    }
+
+    var body: some View {
+        let limits = Set(settings.menuBarLimits.keys)
+        let buckets = antigravity.row.snapshot?.buckets ?? []
+        Section {
+            Picker("Show markers on", selection: $settings.menuBarMarkerScope) {
+                ForEach(MenuBarMarkerScope.allCases, id: \.self) { Text($0.label).tag($0) }
+            }
+            Toggle("Show 5-hour marker", isOn: $settings.menuBarFiveHourMarker)
+                .disabled(!Self.canUseMarker(.fiveHour, limits: limits, antigravityBuckets: buckets))
+            Toggle("Show weekly marker", isOn: $settings.menuBarWeeklyMarker)
+                .disabled(!Self.canUseMarker(.weekly, limits: limits, antigravityBuckets: buckets))
+            if settings.menuBarFiveHourMarker || settings.menuBarWeeklyMarker {
+                Picker("Marker position", selection: $settings.menuBarMarkerPosition) {
+                    ForEach(MenuBarMarkerPosition.allCases, id: \.self) { Text($0.label).tag($0) }
+                }
+            }
+        } header: {
+            Text("Markers")
+        }
+    }
+}
+
+/// One native section per provider; each account in it is an Add button while off, or its switch
+/// and details while on.
 struct AccountsTab: View {
     @ObservedObject var settings: SettingsStore
 
     var body: some View {
-        PrimaryCodexAccount(settings: settings, store: settings.codexStore)
-        SecondCodexAccountSection(settings: settings, store: settings.codexStore)
-        Section("Codex command line") {
+        Section(MenuBarProvider.codex.displayName) {
+            PrimaryCodexAccount(settings: settings, store: settings.codexStore)
+            SecondCodexAccountSection(settings: settings, store: settings.codexStore)
             Toggle("Let the command line use banked resets without asking", isOn: $settings.cliResetWithoutAsking)
                 .help("Allows vigil reset --force to spend a banked reset without a prompt.")
         }
-        PrimaryClaudeAccount(settings: settings, store: settings.claudeStore)
-        SecondClaudeAccountSection(settings: settings, store: settings.claude2Store, first: settings.claudeStore)
+        Section(MenuBarProvider.claude.displayName) {
+            PrimaryClaudeAccount(settings: settings, store: settings.claudeStore)
+            SecondClaudeAccountSection(settings: settings, store: settings.claude2Store, first: settings.claudeStore)
+        }
+        AntigravityAccountSection(settings: settings, store: settings.antigravityStore)
+        DevinAccountSection(settings: settings, store: settings.devinStore)
     }
 }
 
-struct AccountSection<Details: View>: View {
+/// Which rows an account shows. Settings shows one Add button while an account is off; the setup
+/// assistant keeps only the switch (its Codex and Claude rows are laid out in `SetupAccounts`).
+enum AccountLayout {
+    enum Place { case settings, setup }
+    enum Row: Equatable { case add, toggle, folder, name, groups, note, clearHistory }
+    enum AddResult: Equatable { case turnedOn, revealedFolder }
+
+    /// `revealed`: Add was pressed on a second account without a folder, which shows the switch
+    /// and folder field so the folder can be chosen first.
+    static func rows(_ account: AccountRef, in place: Place, enabled: Bool, revealed: Bool = false) -> [Row] {
+        guard place == .settings else { return [.toggle] }
+        let shown = enabled || revealed
+        var rows: [Row] = [shown ? .toggle : .add]
+        if enabled { rows.append(.name) }
+        if shown, account == .codex2 || account == .claude2 { rows.append(.folder) }
+        if enabled {
+            if account == .antigravity { rows += [.groups, .note] }
+            if account == .devin { rows.append(.note) }
+            if account == .antigravity || account == .devin { rows.append(.clearHistory) }
+        }
+        return rows
+    }
+
+    static func addTitle(_ account: AccountRef) -> String {
+        switch account {
+        case .codex: "Add Codex account"
+        case .codex2: "Add second Codex account"
+        case .claude: "Add Claude account"
+        case .claude2: "Add second Claude account"
+        case .antigravity: "Add Antigravity account"
+        case .devin: "Add Devin account"
+        }
+    }
+
+    /// Turns the account on, or only reveals the folder field when a second account has no folder yet.
+    static func add(needsFolder: Bool, enabled: Binding<Bool>) -> AddResult {
+        if needsFolder { return .revealedFolder }
+        enabled.wrappedValue = true
+        return .turnedOn
+    }
+}
+
+/// One account's rows inside its provider section: the Add button, or the switch with its status
+/// line followed by the details for `AccountLayout.rows`.
+struct AccountRows<Details: View>: View {
     let account: AccountRef
     @Binding var enabled: Bool
-    /// When set, the switch is greyed out with this reason as its help.
+    var place: AccountLayout.Place = .settings
+    /// When set, the Add button and the switch are greyed out with this reason as their help.
     var lock: String? = nil
+    /// A second account without a folder: Add reveals the folder field and the switch waits for a folder.
+    var needsFolder = false
     var status: (text: String, warning: Bool)? = nil
-    /// Details show even while off, e.g. a folder that must be chosen before turning it on.
-    var showsDetailsWhenOff = false
-    @ViewBuilder let details: Details
+    @ViewBuilder let details: ([AccountLayout.Row]) -> Details
+    @State private var revealed = false
 
     var body: some View {
-        Section {
-            Toggle(isOn: $enabled) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(account.headingTitle)
-                    AccountStatusRow(status: status, enabled: enabled)
+        let rows = AccountLayout.rows(account, in: place, enabled: enabled, revealed: revealed)
+        let switchLock = lock ?? (needsFolder && !enabled ? SecondAccountFolder.chooseFirst : nil)
+        Group {
+            if rows.contains(.add) {
+                Button(AccountLayout.addTitle(account)) {
+                    revealed = AccountLayout.add(needsFolder: needsFolder, enabled: $enabled) == .revealedFolder
                 }
-            }
-                .accessibilityLabel("\(account.headingTitle) enabled, \(AccountStatusRow.text(status: status, enabled: enabled))")
                 .disabled(lock != nil)
                 .help(lock ?? "")
-            if enabled || showsDetailsWhenOff { details }
-        } header: {
-            Text(account.headingTitle)
+            } else {
+                Toggle(isOn: $enabled) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(account.headingTitle)
+                        AccountStatusRow(status: status, enabled: enabled)
+                    }
+                }
+                    .accessibilityLabel("\(account.headingTitle) enabled, \(AccountStatusRow.text(status: status, enabled: enabled))")
+                    .disabled(switchLock != nil)
+                    .help(switchLock ?? "")
+            }
+            details(rows)
         }
+        .onChange(of: enabled) { revealed = false }
     }
 }
 
@@ -342,8 +439,8 @@ struct PrimaryCodexAccount: View {
 
     var body: some View {
         let status = PrimaryAccountStatus.codex(store)
-        AccountSection(account: .codex, enabled: $settings.codexEnabled, lock: store.accountSwitchLock(.codex), status: status) {
-            AccountNameRows(settings: settings, account: .codex)
+        AccountRows(account: .codex, enabled: $settings.codexEnabled, lock: store.accountSwitchLock(.codex), status: status) { rows in
+            if rows.contains(.name) { AccountNameRows(settings: settings, account: .codex) }
         }
     }
 }
@@ -355,8 +452,8 @@ struct PrimaryClaudeAccount: View {
 
     var body: some View {
         let status = PrimaryAccountStatus.claude(store)
-        AccountSection(account: .claude, enabled: $settings.claudeEnabled, status: status) {
-            AccountNameRows(settings: settings, account: .claude)
+        AccountRows(account: .claude, enabled: $settings.claudeEnabled, status: status) { rows in
+            if rows.contains(.name) { AccountNameRows(settings: settings, account: .claude) }
         }
     }
 }
@@ -369,24 +466,30 @@ struct SecondCodexAccountSection: View {
     @State private var problem: AccountFolder.Problem?
 
     private var status: (text: String, warning: Bool)? {
-        guard settings.codex2Enabled else { return nil }
-        return Codex2Status.resolve(
-            problem: problem, folderExists: settings.codex2FolderURL.map(UsageSetupCheck.directoryExists) ?? false,
+        Self.status(
+            enabled: settings.codex2Enabled, problem: problem,
+            folderExists: settings.codex2FolderURL.map(UsageSetupCheck.directoryExists) ?? false,
             row: store.row(for: .codex2), folderText: settings.codex2Folder, age: store.age(.codex2)
+        )
+    }
+
+    static func status(
+        enabled: Bool, problem: AccountFolder.Problem?, folderExists: Bool,
+        row: CodexUsageRow, folderText: String?, age: TimeInterval?
+    ) -> (text: String, warning: Bool)? {
+        if let problem { return (problem.message, true) }
+        guard enabled else { return nil }
+        return Codex2Status.resolve(
+            problem: nil, folderExists: folderExists, row: row, folderText: folderText, age: age
         )
     }
 
     var body: some View {
         let status = status
-        let noFolder = settings.codex2Folder == nil
-        AccountSection(account: .codex2, enabled: $settings.codex2Enabled,
-                       lock: store.accountSwitchLock(.codex2) ?? (noFolder && !settings.codex2Enabled ? SecondAccountFolder.chooseFirst : nil),
-                       status: status, showsDetailsWhenOff: noFolder) {
-            SecondAccountFolderField(settings: settings, account: .codex2, problem: $problem)
-            if settings.codex2Enabled {
-                AccountNameRows(settings: settings, account: .codex2)
-            }
-            Text("Reads usage with CODEX_HOME set to this folder. Vigil never creates it or reads its files.").settingsFooter()
+        AccountRows(account: .codex2, enabled: $settings.codex2Enabled, lock: store.accountSwitchLock(.codex2),
+                    needsFolder: settings.codex2Folder == nil, status: status) { rows in
+            if rows.contains(.name) { AccountNameRows(settings: settings, account: .codex2) }
+            if rows.contains(.folder) { SecondAccountFolderField(settings: settings, account: .codex2, problem: $problem) }
         }
     }
 
@@ -428,26 +531,33 @@ struct SecondClaudeAccountSection: View {
     @State private var problem: Claude2Folder.Problem?
 
     private var status: (text: String, warning: Bool)? {
-        guard settings.claude2Enabled else { return nil }
-        return Claude2Status.resolve(
-            problem: problem, folderExists: settings.claude2FolderURL.map(UsageSetupCheck.directoryExists) ?? false,
+        Self.status(
+            enabled: settings.claude2Enabled, problem: problem,
+            folderExists: settings.claude2FolderURL.map(UsageSetupCheck.directoryExists) ?? false,
             row: store.row, isPaused: store.isPausedAfterActivity,
             sameLogin: ClaudeUsageRow.isSameLogin(first.row, store.row),
             folderText: settings.claude2Folder, age: store.age
         )
     }
 
+    static func status(
+        enabled: Bool, problem: Claude2Folder.Problem?, folderExists: Bool,
+        row: ClaudeUsageRow, isPaused: Bool, sameLogin: Bool, folderText: String?, age: TimeInterval?
+    ) -> (text: String, warning: Bool)? {
+        if let problem { return (problem.message, true) }
+        guard enabled else { return nil }
+        return Claude2Status.resolve(
+            problem: nil, folderExists: folderExists, row: row, isPaused: isPaused,
+            sameLogin: sameLogin, folderText: folderText, age: age
+        )
+    }
+
     var body: some View {
         let status = status
-        let noFolder = settings.claude2Folder == nil
-        AccountSection(account: .claude2, enabled: $settings.claude2Enabled,
-                       lock: noFolder && !settings.claude2Enabled ? SecondAccountFolder.chooseFirst : nil,
-                       status: status, showsDetailsWhenOff: noFolder) {
-            SecondAccountFolderField(settings: settings, account: .claude2, problem: $problem)
-            if settings.claude2Enabled {
-                AccountNameRows(settings: settings, account: .claude2)
-            }
-            Text("Reads usage with CLAUDE_CONFIG_DIR set to this folder. Vigil never creates it or reads its files.").settingsFooter()
+        AccountRows(account: .claude2, enabled: $settings.claude2Enabled,
+                    needsFolder: settings.claude2Folder == nil, status: status) { rows in
+            if rows.contains(.name) { AccountNameRows(settings: settings, account: .claude2) }
+            if rows.contains(.folder) { SecondAccountFolderField(settings: settings, account: .claude2, problem: $problem) }
         }
     }
 
@@ -663,6 +773,35 @@ enum Claude2Status {
     }
 }
 
+/// The per-type notification switches shared by Settings › Notifications and the setup assistant.
+@MainActor
+enum NotificationKind: CaseIterable {
+    case needsYou, usageHigh, usageReset, resetExpiry, providerIncident
+
+    /// The usage kinds; "When an agent needs you" sits alone in its own section.
+    static let usage: [NotificationKind] = [.usageHigh, .usageReset, .resetExpiry, .providerIncident]
+
+    var title: String {
+        switch self {
+        case .needsYou: "When an agent needs you"
+        case .usageHigh: "When a limit is high"
+        case .usageReset: "When a high limit resets"
+        case .resetExpiry: "A day before a banked Codex reset expires"
+        case .providerIncident: "Provider incidents"
+        }
+    }
+
+    var setting: ReferenceWritableKeyPath<SettingsStore, Bool> {
+        switch self {
+        case .needsYou: \.notifyNeedsYou
+        case .usageHigh: \.notifyUsageHigh
+        case .usageReset: \.notifyUsageReset
+        case .resetExpiry: \.notifyResetExpiry
+        case .providerIncident: \.notifyProviderIncident
+        }
+    }
+}
+
 /// Settings › Notifications (cycle 5). Nothing here asks for permission except Allow….
 struct NotificationSettings: View {
     @ObservedObject var settings: SettingsStore
@@ -713,22 +852,22 @@ struct NotificationSettings: View {
                     }
                 }
                 Section {
-                    Toggle("When an agent needs you", isOn: $settings.notifyNeedsYou)
+                    Toggle(NotificationKind.needsYou.title, isOn: $settings.notifyNeedsYou)
                 } header: {
                     Text("Agents")
                 } footer: {
                     Text("Once per wait. An agent working for another agent shows on its top-level row.").settingsFooter()
                 }
                 Section {
-                    Toggle("When a limit is high", isOn: $settings.notifyUsageHigh)
+                    Toggle(NotificationKind.usageHigh.title, isOn: $settings.notifyUsageHigh)
                     Picker("High at", selection: $settings.notifyUsageThreshold) {
                         ForEach(NotificationPrefs.availableThresholds, id: \.self) { Text(MenuLabels.percent($0)).tag($0) }
                     }
                     .disabled(!settings.notifyUsageHigh)
-                    Toggle("When a high limit resets", isOn: $settings.notifyUsageReset)
-                    Toggle("A day before a banked Codex reset expires", isOn: $settings.notifyResetExpiry)
-                    Toggle("Provider incidents", isOn: $settings.notifyProviderIncident)
-                        .help("When OpenAI or Anthropic report Codex or Claude degraded or down, and when it recovers")
+                    Toggle(NotificationKind.usageReset.title, isOn: $settings.notifyUsageReset)
+                    Toggle(NotificationKind.resetExpiry.title, isOn: $settings.notifyResetExpiry)
+                    Toggle(NotificationKind.providerIncident.title, isOn: $settings.notifyProviderIncident)
+                        .help("When OpenAI or Anthropic report Codex or Claude degraded or down, and when it recovers. Antigravity and Devin aren’t covered.")
                 } header: {
                     Text("Usage")
                 } footer: {
@@ -751,7 +890,7 @@ struct NotificationSettings: View {
     }
 }
 
-private extension Text {
+extension Text {
     func settingsFooter() -> some View {
         font(.callout).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -774,7 +913,7 @@ struct NicknameField: View {
     }
 
     var body: some View {
-        TextField(title, text: $draft, prompt: Text(account.title))
+        TextField(title, text: $draft, prompt: Text(AccountNickname.displayLabel(for: account, nickname: nil)))
             .accessibilityLabel(accessibility)
             .onChange(of: draft) { _, draft in settings.setNickname(draft, for: account) }
     }
@@ -822,6 +961,8 @@ private struct MenuBarSettingsPreview: View {
     @ObservedObject var claude: ClaudeUsageStore
     /// Observed so the preview follows the second account's row too.
     @ObservedObject var claude2: ClaudeUsageStore
+    @ObservedObject var antigravity: AntigravityUsageStore
+    @ObservedObject var devin: DevinUsageStore
 
     var body: some View {
         let presentation = livePresentation(settings: settings, threads: threads, codex: codex, claude: claude)
@@ -847,6 +988,8 @@ private struct MenuBarReadingHelpButton: View {
     @ObservedObject var codex: CodexUsageStore
     @ObservedObject var claude: ClaudeUsageStore
     @ObservedObject var claude2: ClaudeUsageStore
+    @ObservedObject var antigravity: AntigravityUsageStore
+    @ObservedObject var devin: DevinUsageStore
 
     var body: some View {
         HelpButton(label: MenuBarReadingHelp.buttonLabel) {
@@ -862,26 +1005,75 @@ private struct MenuBarReadingHelpButton: View {
         let store = limit.account == .claude2 ? settings.claude2Store : settings.claudeStore
         model = store.row.snapshot?.models.first { $0.id == id }?.displayName
     }
+    if case .window(.bucket(let id)) = limit.kind { model = settings.antigravityStore.row.snapshot?.buckets.first { $0.id == id }?.label }
     return "\(accountTitle(limit.account)) \(limit.menuLabel(modelName: model))"
 }
 
 private func accountTitle(_ account: AccountRef) -> String { account.title }
+
+/// Keep Awake › Keep-Awake Menu: the timed choices the panel's Awake line and the right-click menu offer.
+struct HoldPresetsSection: View {
+    @ObservedObject var settings: SettingsStore
+    @State private var until = false
+    @State private var text = ""
+    @State private var time = HoldEntry.startTime(now: Date())
+    @FocusState private var fieldFocused: Bool
+
+    static let footer = "The timed choices when you click the Awake line. Automatic, Until I dismiss and Custom… are always there."
+
+    var body: some View {
+        let choice = HoldEntry.choice(until: until, text: text, time: time)
+        Section {
+            ForEach(settings.holdPresets, id: \.self) { preset in
+                LabeledContent(preset.label) {
+                    Button { settings.remove(holdPreset: preset) } label: { Image(systemName: "minus.circle") }
+                        .buttonStyle(.borderless)
+                        .frame(width: MenuBarLimitList.buttonSize, height: MenuBarLimitList.buttonSize)
+                        .contentShape(Rectangle())
+                        .accessibilityLabel("Remove \(preset.label)")
+                        .help("Remove from the menu")
+                }
+            }
+            HStack(spacing: 6) {
+                HoldEntry(until: $until, text: $text, time: $time, fieldFocused: $fieldFocused)
+                Spacer()
+                Button("Add") {
+                    if let choice { settings.add(holdPreset: choice) }
+                    text = ""
+                }
+                .disabled(choice.map(settings.canAdd(holdPreset:)) != true)
+                .accessibilityLabel("Add to the keep-awake menu")
+            }
+        } header: {
+            Text("Keep-Awake Menu")
+        } footer: {
+            Text(Self.footer).settingsFooter()
+        }
+    }
+}
 
 /// Saved limits remain editable even when their account is off or the model is unreported.
 struct MenuBarLimitList: View {
     @ObservedObject var settings: SettingsStore
     @ObservedObject var claude: ClaudeUsageStore
     @ObservedObject var claude2: ClaudeUsageStore
+    @ObservedObject var antigravity: AntigravityUsageStore
     @State private var selection: MenuBarLimit?
 
     static let ruleFooter = "Each limit uses the Show usage setting above unless you pick its own rule here."
     static func defaultRuleLabel(_ rule: MenuBarShowUsage) -> String { "Default (\(rule.label))" }
 
     static let rowHeight: CGFloat = 48
+    /// The add and remove buttons' click area; their glyphs keep their size.
+    static let buttonSize: CGFloat = 24
     var rows: [MenuBarLimit] { settings.menuBarLimits.keys.sorted() }
 
     func additions(for account: AccountRef) -> [MenuBarLimit] {
         var kinds: [MenuBarLimit.Kind] = [.window(.fiveHour), .window(.weekly), .highest]
+        if account == .antigravity {
+            kinds = [.highest] + antigravity.visibleBuckets.filter { $0.window != nil }.map { .window($0.kind) }
+        }
+        if account == .devin { kinds = [.window(.weekly)] }
         if account.provider == .claude {
             kinds += (account == .claude2 ? claude2 : claude).row.snapshot?.models.map { .window(.model($0.id)) } ?? []
         }
@@ -893,6 +1085,10 @@ struct MenuBarLimitList: View {
         if case .window(.model(let id)) = limit.kind,
            (limit.account == .claude2 ? claude2 : claude).row.snapshot?.models.contains(where: { $0.id == id }) != true {
             return "Not reported now"
+        }
+        if case .window(.bucket(let id)) = limit.kind {
+            if let group = antigravity.group(for: id), !antigravity.visibility.includes(group) { return "Hidden in Accounts" }
+            if !antigravity.visibleBuckets.contains(where: { $0.id == id }) { return "Not reported now" }
         }
         return nil
     }
@@ -950,7 +1146,8 @@ struct MenuBarLimitList: View {
                     Image(systemName: "plus")
                 }
                 .menuStyle(.borderlessButton)
-                .fixedSize()
+                .frame(width: Self.buttonSize, height: Self.buttonSize)
+                .contentShape(Rectangle())
                 .accessibilityLabel("Add usage limit")
                 .disabled(settings.enabledAccounts.allSatisfy { additions(for: $0).isEmpty })
                 .help(settings.allAccountsOff ? "Turn on an account in Settings › Accounts" : "Add a usage limit")
@@ -959,6 +1156,8 @@ struct MenuBarLimitList: View {
                     selection = nil
                 } label: {
                     Image(systemName: "minus")
+                        .frame(width: Self.buttonSize, height: Self.buttonSize)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.borderless)
                 .accessibilityLabel("Remove selected usage limit")
@@ -1328,9 +1527,13 @@ final class SettingsTabViewController: NSTabViewController {
 
     override func transition(from fromViewController: NSViewController, to toViewController: NSViewController,
                              options: NSViewController.TransitionOptions = [], completionHandler completion: (() -> Void)? = nil) {
+        // AppKit calls transition and its completion handler on the main thread, so passing the
+        // handler as Sendable is safe; nonisolated(unsafe) only silences the check.
+        nonisolated(unsafe) let completion = completion
+        let handler: (@Sendable () -> Void)? = completion == nil ? nil : { @Sendable () -> Void in completion?() }
         NSAnimationContext.runAnimationGroup { context in
             context.duration = Self.fadeDuration
-            super.transition(from: fromViewController, to: toViewController, options: options, completionHandler: completion)
+            super.transition(from: fromViewController, to: toViewController, options: options, completionHandler: handler)
         }
     }
 

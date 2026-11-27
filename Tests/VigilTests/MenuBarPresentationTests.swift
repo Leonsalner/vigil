@@ -7,7 +7,7 @@ import Testing
 private let base = Date(timeIntervalSince1970: 1_800_000_000)
 
 private func slot(
-    _ identity: MenuBarSlot.Identity, provider: MenuBarProvider = .codex, tag: String? = "1", account: String = "codex",
+    _ identity: MenuBarSlot.Identity, provider: MenuBarProvider = .codex, tag: String? = "1", account: String = "Codex",
     model: String? = nil, value: String = "9%", degraded: Bool = false,
     field: MenuBarSlot.WindowField = .short
 ) -> MenuBarSlot {
@@ -33,9 +33,9 @@ struct MenuBarLayoutTests {
         let mark = r.limitMarkerGap + r.limitSymbolSize
         #expect(mark > 1)
         for labels in MenuBarLabelStyle.allCases {
-            var badged = slot(.window(.claude2, .weekly), provider: .claude, tag: "2", account: "claude2", value: "3%")
+            var badged = slot(.window(.claude2, .weekly), provider: .claude, tag: "2", account: "Claude 2", value: "3%")
             var star = badged; star.tag = nil; star.tagSymbol = "star.fill"
-            let fiveHour = slot(.window(.claude2, .fiveHour), provider: .claude, tag: "2", account: "claude2", value: "3%")
+            let fiveHour = slot(.window(.claude2, .fiveHour), provider: .claude, tag: "2", account: "Claude 2", value: "3%")
             #expect(r.markerWidth(nil) == 0)
             for s in [badged, star] {
                 #expect(r.slotWidth(s, labels) == r.labelWidth(s, labels) + r.fieldGap + r.measure("3%", r.metrics.valueFont))
@@ -47,9 +47,9 @@ struct MenuBarLayoutTests {
                 #expect(image.cgImage(forProposedRect: nil, context: nil, hints: nil) != nil)
             }
             #expect(r.slotWidth(badged, labels, limitMarker: .weekly) - r.slotWidth(fiveHour, labels) == mark)
-            // A named model row shows its name instead of the mark.
+            // A named model row keeps its duration marker independently of the name.
             badged.identity = .window(.claude2, .model("opus")); badged.modelName = "Opus"
-            #expect(badged.markKind == nil)
+            #expect(badged.markKind == .weekly)
         }
     }
 
@@ -74,7 +74,7 @@ struct MenuBarLayoutTests {
         #expect(MenuBarImageRenderer.labelWidth(letter, .marksAndTags) >= MenuBarImageRenderer.labelWidth(base, .marksAndTags))
 
         // Default preferences draw exactly today's slots.
-        let today = presentation([base, slot(.window(.codex2, .fiveHour), tag: "2", account: "codex2")])
+        let today = presentation([base, slot(.window(.codex2, .fiveHour), tag: "2", account: "Codex 2")])
         var explicit = today
         explicit.slots = explicit.slots.map { var s = $0; s.tagSymbol = nil; return s }
         func png(_ p: MenuBarPresentation) throws -> Data {
@@ -82,7 +82,7 @@ struct MenuBarLayoutTests {
             return try #require(image.tiffRepresentation)
         }
         #expect(try png(today) == png(explicit))
-        #expect(try png(today) != png(presentation([star, slot(.window(.codex2, .fiveHour), tag: "2", account: "codex2")])))
+        #expect(try png(today) != png(presentation([star, slot(.window(.codex2, .fiveHour), tag: "2", account: "Codex 2")])))
         for marker in MenuBarCodexMarker.allCases {
             var custom = presentation([letter, star, none, wide])
             custom.codexMarker = marker
@@ -113,7 +113,7 @@ struct MenuBarLayoutTests {
                 slot(.window(.codex, .fiveHour), value: "10%"),
                 slot(.window(.codex, .fiveHour), value: "99%"),
                 slot(.window(.codex, .weekly), value: "42%"),
-                slot(.window(.codex2, .weekly), tag: "2", account: "codex2", value: "81%"),
+                slot(.window(.codex2, .weekly), tag: "2", account: "Codex 2", value: "81%"),
             ]
             let lengths = variants.map { length(presentation([$0], labels: labels)) }
             // Weekly slots add only the small calendar.
@@ -134,7 +134,7 @@ struct MenuBarLayoutTests {
     @Test("The last value ends at its text: no spare space before the next menu-bar item (B48)")
     func trailingEdge() {
         for labels in MenuBarLabelStyle.allCases {
-            let last = slot(.window(.claude, .fiveHour), provider: .claude, tag: nil, account: "claude", value: "3%")
+            let last = slot(.window(.claude, .fiveHour), provider: .claude, tag: nil, account: "Claude", value: "3%")
             var p = presentation([slot(.window(.codex, .fiveHour), value: "14%"), last], labels: labels)
             p.showsStatus = false
             let m = MenuBarImageRenderer.self
@@ -157,11 +157,11 @@ struct MenuBarLayoutTests {
 
     @Test("A Claude model name is capped, never wider than its bounded field")
     func modelField() {
-        let short = slot(.window(.claude, .model("opus")), provider: .claude, tag: nil, account: "claude",
+        let short = slot(.window(.claude, .model("opus")), provider: .claude, tag: nil, account: "Claude",
                          model: "Opus", field: .model)
-        let long = slot(.window(.claude, .model("x")), provider: .claude, tag: nil, account: "claude",
+        let long = slot(.window(.claude, .model("x")), provider: .claude, tag: nil, account: "Claude",
                         model: String(repeating: "Extraordinarily long model ", count: 4), field: .model)
-        let longer = slot(.window(.claude, .model("y")), provider: .claude, tag: nil, account: "claude",
+        let longer = slot(.window(.claude, .model("y")), provider: .claude, tag: nil, account: "Claude",
                           model: String(repeating: "Even longer model name ", count: 8), field: .model)
         #expect(length(presentation([long])) == length(presentation([longer])))
         #expect(length(presentation([short])) < length(presentation([long])))
@@ -338,7 +338,7 @@ struct MenuBarPresenterTests {
         #expect(log.calls == 1)
         #expect(presenter.presentation.slots.map(\.valueText) == ["42%"])
         #expect(presenter.presentation.slots.map(\.tag) == ["2"])
-        #expect(presenter.presentation.tooltip.contains("Claude 2: 5h 42% used"))
+        #expect(presenter.presentation.tooltip.contains("\nClaude 2 · 5h 42%"))
 
         settings.claude2Enabled = false
         await settle()
@@ -367,7 +367,7 @@ struct MenuBarPresenterTests {
         #expect(presenter.presentation.slots.first?.degraded == true)
         settings.setNickname("Home", for: .codex)
         await settle()
-        #expect(presenter.presentation.tooltip.contains("Codex 1 · Home"))
+        #expect(presenter.presentation.tooltip.contains("Codex · Home"))
         #expect(presenter.presentation.slots.first?.tag == "1")
         for _ in 0..<5 { presenter.tick() }
         #expect(log.calls == probes)
@@ -445,17 +445,17 @@ extension MenuBarLayoutTests {
         for marker in MenuBarCodexMarker.allCases {
             for labels in MenuBarLabelStyle.allCases {
                 let fiveHour = MenuBarSlot(identity: .window(.codex, .fiveHour), selections: [MenuBarLimit(.codex, .highest)], provider: .codex,
-                                           tag: "1", accountText: "codex", modelName: nil, valueText: "10%",
+                                           tag: "1", accountText: "Codex", modelName: nil, valueText: "10%",
                                            percent: 10, degraded: false, windowField: .compact)
                 var weekly = fiveHour
                 weekly.identity = .window(.codex2, .weekly)
                 weekly.tag = "2"
-                weekly.accountText = "codex2"
+                weekly.accountText = "Codex 2"
                 var claude = fiveHour
                 claude.identity = .window(.claude, .fiveHour)
                 claude.provider = .claude
                 claude.tag = nil
-                claude.accountText = "claude"
+                claude.accountText = "Claude"
                 claude.valueText = "36%"
                 var p = presentation([fiveHour, weekly, claude], labels: labels)
                 p.codexMarker = marker
@@ -553,7 +553,7 @@ extension MenuBarLayoutTests {
     @Test("Own-rule scope removes the marker's width and drawing for Default rows")
     func markerScopeLayout() throws {
         let limit = MenuBarLimit(.claude2, .window(.weekly))
-        var weekly = slot(.window(.claude2, .weekly), provider: .claude, tag: "2", account: "claude2", value: "3%")
+        var weekly = slot(.window(.claude2, .weekly), provider: .claude, tag: "2", account: "Claude 2", value: "3%")
         weekly.selections = [limit]
         var p = presentation([weekly]); p.showsStatus = false
         func pixels(_ p: MenuBarPresentation) throws -> Data {

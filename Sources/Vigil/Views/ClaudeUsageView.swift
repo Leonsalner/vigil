@@ -247,6 +247,8 @@ struct UsageSection: View {
     @ObservedObject var claude: ClaudeUsageStore
     /// The optional second Claude account; shown only while its setting is on and it is set up.
     @ObservedObject var claude2: ClaudeUsageStore
+    @ObservedObject var antigravity = AntigravityUsageStore(clock: { .now }, probe: { throw AntigravityUsageError.executableUnavailable })
+    @ObservedObject var devin = DevinUsageStore(read: { _ in .notSetUp })
     let modelLimits: ClaudeModelLimitsSetting
     var nicknames: [AccountRef: String] = [:]
     var claude2Folder: String? = nil
@@ -272,7 +274,7 @@ struct UsageSection: View {
         let visibleCodex = CodexAccountID.allCases.filter { codex.availability($0).isVisible }
         let showsClaude = claude.availability.isVisible
         let showsClaude2 = claude2.availability.isVisible
-        let hasSource = !visibleCodex.isEmpty || showsClaude || showsClaude2
+        let hasSource = !visibleCodex.isEmpty || showsClaude || showsClaude2 || antigravity.availability.isVisible || devin.availability.isVisible
         TimelineView(.periodic(from: .now, by: 30)) { context in
             // 8 pt ties the section header to its first account; accounts stay 16 pt apart.
             VStack(alignment: .leading, spacing: 8) {
@@ -309,6 +311,14 @@ struct UsageSection: View {
                                                    ? "Same login as Claude — check the folder" : nil,
                                                outage: anthropic.map { ProviderStatusText.reports(.anthropic, $0.reading.severity) })
                         }
+                        if antigravity.availability.isVisible {
+                            AntigravityAccountBlock(store: antigravity, name: label(.antigravity), now: context.date,
+                                                    detailSelection: detailSelection, detailMaxHeight: detailMaxHeight)
+                        }
+                        if devin.availability.isVisible {
+                            DevinAccountBlock(store: devin, name: label(.devin), now: context.date,
+                                              detailSelection: detailSelection, detailMaxHeight: detailMaxHeight)
+                        }
                         if let anthropic, showsClaude || showsClaude2 {
                             ProviderIncidentLine(provider: .anthropic, snapshot: anthropic, now: context.date)
                         }
@@ -322,8 +332,8 @@ struct UsageSection: View {
                         if allAccountsOff {
                             PanelActionButton(title: "Settings…", action: openSettings)
                         } else {
-                            PanelActionButton(title: "Check Again") { UsageRefresh.checkAgain(codex: codex, claude: claudeStores) }
-                            .help("Look for codex and Claude Code again")
+                            PanelActionButton(title: "Check Again") { UsageRefresh.checkAgain(codex: codex, claude: claudeStores, antigravity: antigravity, devin: devin) }
+                            .help("Look for codex, Claude Code, agy and Devin again")
                             .accessibilityLabel("Check again for usage accounts")
                         }
                     }
@@ -336,8 +346,8 @@ struct UsageSection: View {
     static func emptyText(gettingStarted: Bool, allAccountsOff: Bool) -> String {
         if allAccountsOff { return "Turn on an account in Settings" }
         return gettingStarted
-            ? "Usage appears once codex or Claude Code is set up."
-            : "No Codex or Claude usage found. Vigil reads usage locally from codex and Claude Code when they are installed."
+            ? "Usage appears once codex, Claude Code, agy or Devin is set up."
+            : "No usage found. Vigil reads usage locally from codex, Claude Code, agy and Devin when they are installed."
     }
 
     private func label(_ account: AccountRef) -> String {
@@ -348,10 +358,10 @@ struct UsageSection: View {
     /// than waiting for the 30 s value tick.
     private func refreshButton(reduceMotion: Bool) -> some View {
         CooldownAware {
-            let reason = UsageRefresh.disabledReason(codex: codex, claude: claudeStores)
+            let reason = UsageRefresh.disabledReason(codex: codex, claude: claudeStores, antigravity: antigravity, devin: devin)
             PanelActionButton(title: "Refresh", systemImage: "arrow.clockwise",
                               enableAnimation: reduceMotion ? nil : .easeOut(duration: 0.25)) {
-                UsageRefresh.userInitiated(codex: codex, claude: claudeStores)
+                UsageRefresh.userInitiated(codex: codex, claude: claudeStores, antigravity: antigravity, devin: devin)
             }
             .disabled(reason != nil)
             .help(reason ?? "Refresh eligible accounts")

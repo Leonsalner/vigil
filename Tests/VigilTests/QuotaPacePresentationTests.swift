@@ -106,7 +106,7 @@ struct QuotaPacePresentationTests {
             popB.update(presented: presentedB.wrappedValue, content: AnyView(Text(String(describing: selected))), anchor: anchorB, animates: false)
         }
         defer { popA.close(); popB.close() }
-        let now: (@escaping () -> Void) -> Void = { $0() }
+        let now: (@escaping @MainActor @Sendable () -> Void) -> Void = { $0() }
 
         QuotaDetailSelection.open(.quota(key("codex", 300)), selection: binding)
         render()

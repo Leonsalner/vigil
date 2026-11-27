@@ -11,6 +11,8 @@ public final class CLIService {
     private let threads: ThreadStore?
     private let codex: CodexUsageStore
     private let claude: [ClaudeUsageStore]
+    private let antigravity: AntigravityUsageStore?
+    private let devin: DevinUsageStore?
     private let accountFolders: () -> [String: URL]
     private let t3SettingsURL: URL
     private let userHome: URL
@@ -19,8 +21,8 @@ public final class CLIService {
     private var server: CLISocketServer?
 
     public init(
-        threads: ThreadStore?, codex: CodexUsageStore, claude: [ClaudeUsageStore],
-        accountFolders: @escaping () -> [String: URL],
+        threads: ThreadStore?, codex: CodexUsageStore, claude: [ClaudeUsageStore], antigravity: AntigravityUsageStore? = nil,
+        devin: DevinUsageStore? = nil, accountFolders: @escaping () -> [String: URL],
         t3SettingsURL: URL = T3Instances.defaultSettingsURL,
         userHome: URL = FileManager.default.homeDirectoryForCurrentUser,
         now: @escaping () -> Date = Date.init,
@@ -29,6 +31,8 @@ public final class CLIService {
         self.threads = threads
         self.codex = codex
         self.claude = claude
+        self.antigravity = antigravity
+        self.devin = devin
         self.accountFolders = accountFolders
         self.t3SettingsURL = t3SettingsURL
         self.userHome = userHome
@@ -59,6 +63,8 @@ public final class CLIService {
         guard request.command == .reset else { return handle(request) }
         guard let name = request.account else { return CLIResponse(error: "Name one Codex account") }
         if ["claude", "claude1", "claude2"].contains(name) { return CLIResponse(error: "Claude has no banked resets") }
+        if CLIAccounts.canonical(name) == "antigravity" { return CLIResponse(error: "Antigravity has no banked resets") }
+        if name == "devin" { return CLIResponse(error: "Devin has no banked resets") }
         guard let account = CodexAccountID(rawValue: name == "codex1" ? "codex" : name) else {
             return CLIResponse(error: "Name one Codex account")
         }
@@ -89,6 +95,8 @@ public final class CLIService {
         let instances = T3Instances.map(settingsURL: t3SettingsURL, accountFolders: accountFolders(), userHome: userHome)
         var accounts: [AccountLimits] = CodexAccountID.allCases.map { codexLimits($0, now: date) }
         accounts += claude.map { claudeLimits($0, now: date) }
+        accounts.append(antigravity.map { antigravityLimits($0, now: date) } ?? AccountLimits(id: "antigravity", status: .disabled))
+        accounts.append(devin.map { devinLimits($0, now: date) } ?? AccountLimits(id: "devin", status: .disabled))
         for index in accounts.indices { accounts[index].t3Instances = instances?[accounts[index].id] }
         return LimitsReport(vigilRunning: true, generatedAt: date, accounts: accounts)
     }
@@ -154,6 +162,54 @@ public final class CLIService {
         )
     }
 
+    private func antigravityLimits(_ store: AntigravityUsageStore, now: Date) -> AccountLimits {
+        guard store.isEnabled else { return .init(id: "antigravity", status: .disabled) }
+        let row = store.row
+        guard let snapshot = row.snapshot else {
+            if store.availability == .notSetUp {
+                return .init(id: "antigravity", status: .failed, refreshing: row.isRefreshing, error: "Not set up")
+            }
+            return .init(id: "antigravity", status: row.failure == nil ? .unknown : .failed,
+                         refreshing: row.isRefreshing, error: row.failure?.displayMessage)
+        }
+        let windows = store.visibleBuckets.compactMap { bucket -> WindowLimits? in
+            guard let window = bucket.window else { return nil }
+            let fresh = !store.isAccountStale && bucket.observedAt >= snapshot.receivedAt
+            return WindowLimits(kind: "bucket", usedPercent: window.usedPercent, windowMinutes: window.durationMinutes,
+                                resetsAt: window.resetsAt, observedAt: window.observedAt,
+                                pace: Self.pace(window, fresh: fresh, now: now, evidence: store.history?.evidence(for: bucket.key, window: window) ?? .init()),
+                                learnedForecast: fresh ? store.history?.forecaster?.forecast(for: bucket.key, window: window)?.info : nil,
+                                bucketID: bucket.id, displayName: bucket.label, group: bucket.group, rawWindow: bucket.rawWindow)
+        }.filter { !$0.isSpent(at: now) }
+        let unavailable = store.visibleBuckets.compactMap { bucket -> UnavailableBucket? in
+            guard let reason = bucket.unavailableReason else { return nil }
+            return .init(bucketID: bucket.id, displayName: bucket.label, group: bucket.group, rawWindow: bucket.rawWindow,
+                         usedPercent: bucket.usedPercent, resetsAt: bucket.resetsAt, observedAt: bucket.observedAt, reason: reason)
+        }
+        return .init(id: "antigravity", status: store.isStale ? .cached : .fresh, refreshing: row.isRefreshing,
+                     lastSuccess: snapshot.receivedAt, ageSeconds: store.age.map(Int.init), error: row.failure?.displayMessage,
+                     windows: windows, unavailableBuckets: unavailable.isEmpty ? nil : unavailable)
+    }
+
+    private func devinLimits(_ store: DevinUsageStore, now: Date) -> AccountLimits {
+        guard store.isEnabled else { return .init(id: "devin", status: .disabled) }
+        let row = store.row
+        guard let reading = row.reading else {
+            if let failure = row.failure { return .init(id: "devin", status: .failed, refreshing: row.isRefreshing, error: failure.displayMessage) }
+            if store.availability == .notSetUp { return .init(id: "devin", status: .failed, error: "Not set up") }
+            return .init(id: "devin", status: .unknown, refreshing: row.isRefreshing, error: row.noReading ? "No Devin usage yet" : nil)
+        }
+        let stale = store.isAccountStale(at: now), spent = store.isSpent(at: now)
+        let windows = store.liveWindow(at: now).map {
+            [Self.window("weekly", $0, fresh: !stale, now: now, provider: "devin", slot: "devin", history: store.history)]
+        } ?? []
+        let error = row.failure?.displayMessage
+            ?? (spent ? (reading.weekly?.resetsAt == nil ? DevinUsageStore.expiredMessage : DevinUsageStore.spentMessage)
+                : reading.weeklyReported ? nil : DevinUsageError.weeklyNotReported.displayMessage)
+        return .init(id: "devin", status: stale || spent ? .cached : .fresh, refreshing: row.isRefreshing,
+                     lastSuccess: reading.fetchedAt, ageSeconds: store.age(at: now).map(Int.init), error: error, windows: windows)
+    }
+
     private static func window(_ kind: String, _ window: UsageWindow, model: String? = nil,
                                fresh: Bool, now: Date, provider: String, slot: String,
                                history: QuotaHistory?) -> WindowLimits {
@@ -203,6 +259,23 @@ public final class CLIService {
         for id in CLIAccounts.all where account == nil || account == id {
             if let codexAccount = CodexAccountID(rawValue: id) {
                 if codex.refresh(account: codexAccount) { started.append(id) } else { skipped.append(codexSkip(codexAccount)) }
+            } else if id == "antigravity" {
+                if let store = antigravity, store.requestRefresh() { started.append(id) }
+                else {
+                    let reason: String
+                    if antigravity?.isEnabled != true { reason = "disabled" }
+                    else if antigravity?.isPausedAfterActivity == true { reason = "paused" }
+                    else if antigravity?.row.isRefreshing == true { reason = "refreshing" }
+                    else if antigravity?.availability == .notSetUp { reason = "not set up" }
+                    else if antigravity?.cooldownRemaining != nil { reason = "cooldown" }
+                    else { reason = "unavailable" }
+                    let seconds = reason == "cooldown" ? antigravity?.cooldownRemaining.map { Int($0.rounded(.up)) } : nil
+                    skipped.append(.init(account: id, reason: reason, secondsLeft: seconds))
+                }
+            } else if id == "devin" {
+                guard let store = devin, store.isEnabled else { skipped.append(.init(account: id, reason: "disabled")); continue }
+                store.requestRefresh()
+                skipped.append(.init(account: id, reason: store.availability == .notSetUp ? "not set up" : "passive"))
             } else if let store = claude.first(where: { $0.account.rawValue == id }) {
                 if store.requestRefresh() { started.append(id) } else { skipped.append(claudeSkip(store)) }
             }
@@ -298,12 +371,17 @@ public final class CLIService {
         switch request.hold {
         case nil:
             return CLIResponse(error: "hold needs start, cancel or status")
+        case _ where request.sleepAtEnd != nil && (request.hold != .start || (request.seconds == nil && request.until == nil)):
+            return CLIResponse(error: "--sleep and --no-sleep need a timed hold: a duration or until <time>")
         case .status:
             return CLIResponse(hold: holdReport())
         case .cancel:
             let active = threads.hold != .automatic
+            // PS1a: every cancel drops a pending or armed hold-end sleep, even after the hold expired.
+            let pending = threads.holdEndSleepPending
+            threads.cancelHoldEndSleep("hold cancelled")
             if active { threads.hold = .automatic }
-            cliLog.notice("hold: cancelled (was active: \(active, privacy: .public))")
+            cliLog.notice("hold: cancelled (was active: \(active, privacy: .public), sleep pending: \(pending, privacy: .public))")
             return CLIResponse(hold: holdReport(cancelled: active))
         case .start:
             if let until = request.until {
@@ -313,14 +391,15 @@ public final class CLIService {
                 guard until > date, until <= latest else {
                     return CLIResponse(error: "The hold must end within the next 24 h")
                 }
-                threads.hold = .until(until)
+                threads.setHold(.until(until), sleepAtEnd: request.sleepAtEnd)
             } else if let seconds = request.seconds {
                 guard (1...HoldInput.maxSeconds).contains(seconds) else { return CLIResponse(error: "A hold lasts 1 s to 24 h") }
-                threads.hold = .until(date.addingTimeInterval(TimeInterval(seconds)))
+                threads.setHold(.until(date.addingTimeInterval(TimeInterval(seconds))), sleepAtEnd: request.sleepAtEnd)
             } else {
                 threads.hold = .untilDismissed
             }
-            cliLog.notice("hold: started from the CLI")
+            let sleep = request.sleepAtEnd.map { $0 ? "on" : "off" } ?? "setting"
+            cliLog.notice("hold: started from the CLI (sleep at end: \(sleep, privacy: .public))")
             return CLIResponse(hold: holdReport())
         }
     }
@@ -335,7 +414,8 @@ public final class CLIService {
         case .until(let date): (kind, until) = ("until", date)
         }
         let left = until.map { Int(max(0, $0.timeIntervalSince(now())).rounded()) }
-        return HoldReport(kind: kind, until: until, secondsLeft: left, awake: status.awake, reason: status.reason, cancelled: cancelled)
+        return HoldReport(kind: kind, until: until, secondsLeft: left, awake: status.awake, reason: status.reason, cancelled: cancelled,
+                          sleepAtEnd: threads.sleepAtHoldEnd, sleepPending: threads.holdEndSleepPending ? true : nil)
     }
 
     public func pendingSleep() -> PendingSleep? {

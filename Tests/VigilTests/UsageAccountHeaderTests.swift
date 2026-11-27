@@ -44,7 +44,8 @@ struct UsageAccountHeaderTests {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         for (file, embedded, image) in [("openai.svg", ProviderArtwork.openAISVG, ProviderArtwork.openAI),
                                        ("claude-spark.svg", ProviderArtwork.claudeSVG, ProviderArtwork.claude),
-                                       ("ticket.svg", ProviderArtwork.ticketSVG, ProviderArtwork.ticket)] {
+                                       ("ticket.svg", ProviderArtwork.ticketSVG, ProviderArtwork.ticket),
+                                       ("devin.svg", ProviderArtwork.devinSVG, ProviderArtwork.devin)] {
             let source = try String(contentsOf: root.appendingPathComponent("Artwork/Providers/\(file)"), encoding: .utf8)
             #expect(source.trimmingCharacters(in: .whitespacesAndNewlines) == embedded.trimmingCharacters(in: .whitespacesAndNewlines))
             #expect(image.isTemplate && image.size.width > 0 && image.size.height > 0)
@@ -108,6 +109,37 @@ struct UsageAccountHeaderTests {
                     #expect(sizes[0].width == 372 && sizes[0].height >= 36 && sizes[0].height <= 48)
                 }
             }
+        }
+    }
+}
+
+extension UsageAccountHeaderTests {
+    @Test("The Devin header renders with the Devin mark")
+    func devinHeader() throws {
+        #expect(ProviderArtwork.panelMark(.devin) === ProviderArtwork.devin && ProviderArtwork.devin.isTemplate)
+        #expect(ProviderArtwork.devin.size.width == ProviderArtwork.devin.size.height)
+        #expect(UsageAccountHeader.markColor(.devin, .light) == .primary && UsageAccountHeader.markColor(.devin, .dark) == .primary)
+        #expect(DevinStatus.headerHelp(age: 3 * 3_600) == "Devin CLI cache; updated 3h ago")
+        #expect(DevinStatus.headerHelp(age: nil) == "Devin CLI cache")
+        let output = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent(".build/settings-clarity")
+        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+        for scheme in [ColorScheme.light, .dark] {
+            var sizes: [CGSize] = []
+            for provider in [MenuBarProvider.antigravity, .devin] {
+                let header = UsageAccountHeader(name: "Devin", isRefreshing: false, provider: provider)
+                    .content(reduceMotion: true, colorScheme: scheme)
+                    .frame(width: PanelView.width - 2 * PanelView.inset).padding(12)
+                    .environment(\.colorScheme, scheme)
+                let renderer = ImageRenderer(content: header)
+                renderer.scale = 2
+                let image = try #require(renderer.nsImage)
+                sizes.append(image.size)
+                let bitmap = try #require(image.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:)))
+                try #require(bitmap.representation(using: .png, properties: [:])).write(to: output.appendingPathComponent("header-\(provider)-\(scheme).png"))
+            }
+            // The Devin mark takes the same slot as the Antigravity mark.
+            #expect(sizes[0] == sizes[1] && sizes[1].width > 0)
         }
     }
 }

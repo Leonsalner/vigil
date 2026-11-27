@@ -337,6 +337,7 @@ struct CLIResetTests {
         }
         for name in ["codex", "codex1", "codex2"] { #expect(runner.run(["reset", name]).code == 0) }
         #expect(runner.run(["reset", "claude"]) == CLIResult(stderr: "Claude has no banked resets\n", code: 2))
+        #expect(runner.run(["reset", "antigravity"]) == CLIResult(stderr: "Antigravity has no banked resets\n", code: 2))
         #expect(runner.run(["reset"]).stderr == "Name one Codex account\n")
         #expect(runner.run(["reset", "all"]).code == 2)
         #expect(runner.run(["reset", "nope"]).code == 2)

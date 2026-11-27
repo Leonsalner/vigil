@@ -220,7 +220,7 @@ struct UsageWindowRow: View {
         }
         // The open forecast keeps its row pressed.
         .buttonStyle(PanelHoverStyle.row(held: detailSelection == .quota(key)))
-        .help("\(pace.position.rawValue). Click for pace and both projections. " + UsageFormat.resetHelp(item.window))
+        .help("\(item.label). \(pace.position.rawValue). Click for pace and both projections. " + UsageFormat.resetHelp(item.window))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(account), \(item.label)")
         .accessibilityValue(spokenValue + ", " + pace.position.rawValue)
@@ -250,7 +250,7 @@ struct UsageWindowRow: View {
 
     private var labelLine: some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Text(item.label)
+            Text(item.label).truncationMode(.tail)
             Text("·").foregroundStyle(.tertiary)
             // The reset text gives way first, so the stale tag is never cut.
             Text(UsageFormat.reset(item.window, now: now))
@@ -267,6 +267,7 @@ struct UsageWindowRow: View {
             }
         }
         .lineLimit(1)
+        .frame(minWidth: 0, idealWidth: 80, maxWidth: .infinity, alignment: .leading)
     }
 
     /// Percent and bar move together, only for a fresh reading of this account's window.
@@ -365,16 +366,20 @@ struct UsageAccountHeader: View {
     func openTicket() { QuotaDetailSelection.open(.ticket(ticketSlot), selection: detailSelection) }
 
     static func markColor(_ provider: MenuBarProvider, _ colorScheme: ColorScheme) -> Color {
-        provider == .claude ? Color(red: 217 / 255, green: 119 / 255, blue: 87 / 255) : (colorScheme == .dark ? .white : .black)
+        switch provider {
+        case .claude: Color(red: 217 / 255, green: 119 / 255, blue: 87 / 255)
+        case .antigravity, .devin: .primary
+        case .codex: colorScheme == .dark ? .white : .black
+        }
     }
 
     @ViewBuilder
     func content(reduceMotion: Bool, colorScheme: ColorScheme) -> some View {
         let banked = BankedResetPresentation(summary: bankedResets, stale: bankedStale, age: bankedAge, now: now, atRiskLimits: atRiskLimits)
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Image(nsImage: ProviderArtwork.mark(provider))
+            Image(nsImage: ProviderArtwork.panelMark(provider))
                 .resizable()
-                .renderingMode(.template)
+                .renderingMode(provider == .antigravity ? .original : .template)
                 .foregroundStyle(Self.markColor(provider, colorScheme))
                 .frame(width: 14, height: 14)
                 .alignmentGuide(.firstTextBaseline) { $0.height / 2 + NSFont.preferredFont(forTextStyle: .body).capHeight / 2 }

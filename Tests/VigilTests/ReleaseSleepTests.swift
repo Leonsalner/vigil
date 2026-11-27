@@ -19,6 +19,8 @@ final class FakeReleaseSleep {
     var onAudioRead: (() -> Void)?
     /// PS1's monotonic clock; tests advance it with their offsets.
     var uptime: TimeInterval = 0
+    /// PS1a's seconds-asleep clock; tests raise it to simulate a sleep between ticks.
+    var asleep: TimeInterval = 0
 
     lazy var controller = ReleaseSleepController(operations: .init(
         lidClosed: { [unowned self] in sensorReads += 1; return lidClosed },
@@ -27,7 +29,8 @@ final class FakeReleaseSleep {
         sleepNow: { [unowned self] in sleeps += 1; return result },
         displaysAsleep: { [unowned self] in displayReads += 1; return displaysAsleep },
         audioActive: { [unowned self] in audioReads += 1; onAudioRead?(); return audio },
-        uptime: { [unowned self] in uptime }
+        uptime: { [unowned self] in uptime },
+        asleepSeconds: { [unowned self] in asleep }
     ))
 
     /// Inert operations for stores that never expect a sleep request.

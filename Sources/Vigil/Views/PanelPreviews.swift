@@ -360,6 +360,47 @@ struct PanelNestedAgents_Previews: PreviewProvider {
     }
 }
 
+struct AntigravityLongRows_Previews: PreviewProvider {
+    static var previews: some View {
+        ForEach([DynamicTypeSize.large, .xLarge, .accessibility1], id: \.self) { size in
+            VStack(spacing: 12) {
+                ForEach([false, true], id: \.self) { stale in
+                    UsageWindowRow(account: "antigravity", item: UsageWindowItem(id: "future", label: "A long Antigravity quota family · weekly",
+                        window: F.window(10_080, 100, resetsIn: 500_000), retainedAge: stale ? 3_600 : nil), now: Date(), provider: "antigravity", slot: "antigravity")
+                }
+            }.frame(width: 348).padding(16).environment(\.dynamicTypeSize, size)
+        }
+    }
+}
+
+/// DV1 · Devin: current, last known, reset since the reading, not recognized and not reported.
+struct DevinBlock_Previews: PreviewProvider {
+    static func store(_ outcome: DevinUsageOutcome) -> DevinUsageStore {
+        let store = DevinUsageStore(read: { _ in outcome })
+        store.setEnabled(true)
+        store.start(scheduleTimer: false)
+        return store
+    }
+
+    static func reading(age: TimeInterval, used: Double = 13, resetsIn: TimeInterval = 3 * 86_400) -> DevinUsageOutcome {
+        let fetched = Date().addingTimeInterval(-age)
+        let window = UsageWindow(durationMinutes: 10_080, usedPercent: used, resetsAt: Date().addingTimeInterval(resetsIn), observedAt: fetched)
+        return .reading(DevinUsageReading(fetchedAt: fetched, weekly: window, weeklyReported: true))
+    }
+
+    static var previews: some View {
+        PanelBoard(title: "Devin", items: [
+            ("Current", reading(age: 600)),
+            ("Last known", reading(age: 3 * 3_600, used: 82)),
+            ("Reset since the reading", reading(age: 2 * 86_400, used: 64, resetsIn: -3_600)),
+            ("Not recognized", .failed(.unrecognized)),
+            ("Not reported", .reading(DevinUsageReading(fetchedAt: Date().addingTimeInterval(-900), weekly: nil, weeklyReported: false))),
+        ].map { title, outcome in
+            (title, AnyView(DevinAccountBlock(store: store(outcome), name: "Devin", now: Date()).frame(width: 348).padding(16)))
+        })
+    }
+}
+
 /// 6 · Text size, contrast, transparency and motion variants.
 struct PanelAccessibility_Previews: PreviewProvider {
     static var previews: some View {

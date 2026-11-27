@@ -9,7 +9,7 @@ enum PopoverFrameLog {
     static func install(panel: @escaping @MainActor () -> NSWindow?) {
         for name in [NSWindow.didResizeNotification, NSWindow.didMoveNotification] {
             NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { note in
-                nonisolated(unsafe) let window = note.object as? NSWindow
+                let window = note.object as? NSWindow
                 MainActor.assumeIsolated {
                     guard let window, String(describing: type(of: window)).contains("Popover") else { return }
                     let id = ObjectIdentifier(window), old = frames[id], new = window.frame

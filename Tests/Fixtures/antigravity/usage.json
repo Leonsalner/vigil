@@ -1,0 +1,70 @@
+{
+  "status": "SUCCESS",
+  "num_turns": 0,
+  "conversation_id": "",
+  "command": {
+    "name": "usage",
+    "data": {
+      "groups": [
+        {
+          "name": "Gemini Models",
+          "description": "Synthetic group",
+          "buckets": [
+            {
+              "id": "gemini-5h",
+              "name": "Gemini Models",
+              "description": "Synthetic quota",
+              "window": "5h",
+              "remaining_fraction": 0.75,
+              "reset_time": "2027-01-15T10:00:00.125Z"
+            },
+            {
+              "id": "gemini-weekly",
+              "name": "Gemini Models",
+              "description": "Synthetic quota",
+              "window": "weekly",
+              "remaining_fraction": 0.6,
+              "reset_time": "2027-01-15T10:00:00.125Z"
+            }
+          ]
+        },
+        {
+          "name": "Gemini 4 Argon",
+          "description": "Synthetic group",
+          "buckets": [
+            {
+              "id": "gemini-argon-wtu-weekly",
+              "name": "Gemini 4 Argon",
+              "description": "Synthetic quota",
+              "window": "weekly",
+              "remaining_fraction": 1,
+              "reset_time": "2027-01-15T10:00:00.125Z"
+            }
+          ]
+        },
+        {
+          "name": "Claude and GPT models",
+          "description": "Synthetic group",
+          "buckets": [
+            {
+              "id": "3p-5h",
+              "name": "Claude and GPT models",
+              "description": "Synthetic quota",
+              "window": "5h",
+              "remaining_fraction": 0.2,
+              "reset_time": "2027-01-15T10:00:00.125Z"
+            },
+            {
+              "id": "3p-weekly",
+              "name": "Claude and GPT models",
+              "description": "Synthetic quota",
+              "window": "weekly",
+              "remaining_fraction": 0.1,
+              "reset_time": "2027-01-15T10:00:00.125Z"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -31,8 +31,8 @@ struct MenuBarBugHuntTests {
     func hiddenOnce() {
         let p = resolve(claude: claude(fiveHour: 10, weekly: 20),
                         limits: [MenuBarLimit(.claude, .window(.weekly)): nil, MenuBarLimit(.claude, .highest): nil], show: .atLeast75)
-        let line = p.tooltip.split(separator: "\n").first { $0.hasPrefix("Claude:") }.map(String.init) ?? ""
-        #expect(line.components(separatedBy: "Weekly hidden below 75%").count == 2, Comment(rawValue: line))
+        #expect(p.tooltip.components(separatedBy: "weekly hidden below 75%").count == 2, Comment(rawValue: p.tooltip))
+        #expect(p.tooltip.hasSuffix("\nClaude · highest: weekly hidden below 75% (now 20%)"), Comment(rawValue: p.tooltip))
     }
 
     @Test("Tooltip percent never rounds a fraction up to a misleading .0")
