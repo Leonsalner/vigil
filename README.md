@@ -5,7 +5,7 @@
 A native macOS menu bar app for T3 Code agents and usage limits from Codex, Claude, Antigravity and Devin.
 Automatic keep awake, closed-lid protection, and a command line for your agents.
 
-[Download Vigil 1.1](https://github.com/Leonsalner/vigil/releases/tag/v1.1) · macOS 14+ · Intel + Apple silicon · [MIT](LICENSE)
+[Download Vigil 1.2](https://github.com/Leonsalner/vigil/releases/tag/v1.2) · macOS 14+ · Intel + Apple silicon · [MIT](LICENSE)
 
 ![Vigil panel showing agent activity and usage limits](docs/images/panel.png)
 
@@ -23,11 +23,11 @@ Automatic keep awake, closed-lid protection, and a command line for your agents.
 
 ## Install
 
-1. Download `Vigil-1.1.dmg` from [Releases](https://github.com/Leonsalner/vigil/releases/tag/v1.1) and open the disk image.
+1. Download `Vigil-1.2.dmg` from [Releases](https://github.com/Leonsalner/vigil/releases/tag/v1.2) and open the disk image.
 2. Drag **Vigil.app** to **Applications**, then eject the disk image.
 3. Right-click the app and choose **Open**. Follow the setup assistant to select your accounts.
 
-Vigil 1.1 is ad-hoc signed and **not notarized**. If macOS still blocks it, after checking that you trust this download, remove its quarantine flag:
+Vigil 1.2 is ad-hoc signed and **not notarized**. If macOS still blocks it, after checking that you trust this download, remove its quarantine flag:
 
 ```sh
 xattr -dr com.apple.quarantine /Applications/Vigil.app
@@ -39,7 +39,7 @@ The download includes native Intel and Apple silicon binaries. To build from sou
 ./scripts/package.sh
 ```
 
-This produces a universal `dist/Vigil.app` and `dist/Vigil-1.1.dmg`. No third-party Swift packages are required.
+This produces a universal `dist/Vigil.app` and `dist/Vigil-1.2.dmg`. No third-party Swift packages are required.
 
 ## Command line
 
@@ -51,7 +51,7 @@ vigil limits             # usage and pace forecasts
 vigil limits codex       # filter by account or provider
 vigil limits --full      # average and recent pace projections
 vigil status             # agents and keep-awake state
-vigil refresh codex antigravity --wait   # refresh selected accounts and wait
+vigil refresh devin --wait              # refresh Devin and wait for the cache read
 vigil hold 1h --sleep    # hold for one hour and allow sleep at expiry
 vigil sleep --help       # optional sleep requests
 vigil reset --help       # banked Codex resets
@@ -63,9 +63,9 @@ The app must be running for control commands. `limits` can show cached readings 
 
 Vigil reads T3's local SQLite projection read-only. Usage comes from your installed Codex and Claude command-line tools, using the account folders you select. Install and sign in to those tools separately; Vigil does not install them. Their usage interfaces are experimental and may change.
 
-Antigravity and Devin are off by default. To show Antigravity usage, install and sign in to Google's `agy` separately, then enable Antigravity in Settings › Accounts. Vigil runs `agy` for usage from its default login. If you switch logins, use **Clear Antigravity history…** in Accounts. Enable Devin in the same tab to read the weekly usage file already written by the Devin CLI. Vigil does not run Devin or force an update. A reading older than an hour is shown as last known.
+Antigravity and Devin are off by default. To show Antigravity usage, install and sign in to Google's `agy` separately, then enable Antigravity in Settings › Accounts. Vigil runs `agy` for usage from its default login. If you switch logins, use **Clear Antigravity history…** in Accounts. To show Devin’s weekly limit, install and sign in to the Devin CLI separately, then enable Devin in the same tab. Vigil can run the CLI’s list command during automatic and manual refreshes to give Devin a chance to update its local usage file. The file remains the source of the reading, and a reading older than an hour is shown as last known.
 
-Vigil itself does not read or store credentials. The tools it starts, including `agy`, may perform their normal account-folder writes and credential refresh. Vigil stores settings, cached usage and optional usage history locally, and fetches provider status from `status.openai.com` and `status.claude.com`.
+Vigil itself does not read or store credentials. The tools it starts, including `agy` and `devin`, may perform their normal account-folder writes and credential refresh. Vigil stores settings, cached usage and optional usage history locally, and fetches provider status from `status.openai.com` and `status.claude.com`.
 
 Closed-lid protection needs a narrow sudoers rule for `/usr/bin/pmset -a disablesleep 0` and `1`. **Set Up…** in the setup assistant or **Settings › Keep Awake › Closed Lid** explains it and requests administrator approval. This changes system-wide sleep behavior while protection is active. You can use Vigil without enabling it.
 
@@ -87,7 +87,7 @@ This release was built with `swift build` and checked with `./scripts/test.sh`.
 
 Live-account checks are opt-in. Some tests use wall-clock timing and can fail under heavy load.
 
-[Release notes](docs/release-notes-1.1.md) · [Artwork and attribution](Artwork/Providers/README.md)
+[Release notes](docs/release-notes-1.2.md) · [Artwork and attribution](Artwork/Providers/README.md)
 
 ## Future
 

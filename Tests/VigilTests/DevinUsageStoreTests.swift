@@ -67,6 +67,32 @@ private final class DevinOutcomes: @unchecked Sendable {
     var count: Int { lock.withLock { reads } }
 }
 
+private enum DevinTestEvent: Equatable {
+    case probe, read(Date), cancelled, termination
+}
+
+private final class DevinTestTrace: @unchecked Sendable {
+    private let lock = NSLock()
+    private var recorded: [DevinTestEvent] = []
+
+    func append(_ event: DevinTestEvent) { lock.withLock { recorded.append(event) } }
+    var events: [DevinTestEvent] { lock.withLock { recorded } }
+}
+
+@MainActor
+private final class DevinProbeGate {
+    private var continuation: CheckedContinuation<Void, Never>?
+
+    var isWaiting: Bool { continuation != nil }
+
+    func wait() async { await withCheckedContinuation { continuation = $0 } }
+
+    func release() {
+        continuation?.resume()
+        continuation = nil
+    }
+}
+
 /// Counts file reads behind a real `DevinUsageReader` on a temporary home.
 private final class DevinFileReads: @unchecked Sendable {
     private let lock = NSLock()
@@ -168,7 +194,7 @@ struct DevinUsageStoreTests {
         #expect(storage.values["devinEnabled"] as? Bool == false && store.row == DevinUsageRow() && store.availability == .notSetUp)
     }
 
-    @Test("Reads follow the usage cadence, panel and manual requests, and wake; allOff and hasVisibleSource reflect Devin without affecting probe cooldowns")
+    @Test("Reads follow the usage cadence, panel and manual requests, and wake; Devin participates in unified refresh")
     func cadenceAndRequests() async {
         let ticks = DevinTicks(), outcomes = DevinOutcomes([.reading(reading(devinNow.addingTimeInterval(-60)))])
         let store = DevinUsageStore(clock: ticks.now, wallClock: { devinNow }, read: outcomes.next)
@@ -203,8 +229,11 @@ struct DevinUsageStoreTests {
         store.handleWake()
         await settle(store)
         #expect(outcomes.count == 6)
-        // Devin never counts as refreshable or refreshing for the probe cooldown math.
-        #expect(store.requestRefresh() && store.row.isRefreshing)
+        #expect(UsageRefresh.canRefresh(codex: codex, claude: [], devin: store))
+        #expect(UsageRefresh.disabledReason(codex: codex, claude: [], devin: store) == nil)
+        #expect(UsageRefresh.refreshIfAllowed(codex: codex, claude: [], devin: store))
+        #expect(UsageRefresh.isRefreshing(codex: codex, claude: [], devin: store))
+        #expect(UsageRefresh.disabledReason(codex: codex, claude: [], devin: store) == "Refreshing")
         #expect(!UsageRefresh.canRefresh(codex: codex, claude: []) && !UsageRefresh.isRefreshing(codex: codex, claude: []))
         #expect(!UsageRefresh.refreshIfAllowed(codex: codex, claude: [], devin: store))
         await settle(store)
@@ -240,6 +269,115 @@ struct DevinUsageStoreTests {
         #expect(store.requestRefresh())
         await settle(store)
         #expect(store.row.failure == nil && !store.isAccountStale(at: devinNow))
+    }
+
+    @Test("Startup probes before reading, fresh readings bypass probes, and failures throttle attempts")
+    func probeOrderAndThrottle() async {
+        let ticks = DevinTicks(), wall = DevinWall(), trace = DevinTestTrace()
+        let store = DevinUsageStore(clock: ticks.now, wallClock: wall.now, read: { now in
+            trace.append(.read(now))
+            return .reading(reading(devinNow))
+        }, probe: {
+            trace.append(.probe)
+            wall.set(devinNow.addingTimeInterval(1))
+            throw ProbeProcess.Failure.childExited
+        })
+        defer { store.stop() }
+        store.setEnabled(true)
+        store.start(scheduleTimer: false)
+        await settle(store)
+        let afterProbe = devinNow.addingTimeInterval(1)
+        #expect(trace.events == [.probe, .read(afterProbe)])
+        #expect(store.row.reading?.fetchedAt == devinNow && store.row.failure == nil)
+
+        // The minute-old attempt permits a probe, but the currently displayed reading is young.
+        ticks.advance(60)
+        #expect(store.requestRefresh())
+        await settle(store)
+        #expect(trace.events == [.probe, .read(afterProbe), .read(afterProbe)])
+
+        wall.set(devinNow.addingTimeInterval(60))
+        store.handleWake()
+        await settle(store)
+        #expect(trace.events.suffix(2) == [.probe, .read(afterProbe)])
+
+        // Re-enable clears the row while preserving the previous failed attempt's throttle.
+        wall.set(devinNow.addingTimeInterval(600))
+        ticks.advance(59)
+        let beforeRestart = trace.events.count
+        store.setEnabled(false)
+        store.setEnabled(true)
+        store.start(scheduleTimer: false)
+        await settle(store)
+        #expect(Array(trace.events.dropFirst(beforeRestart)) == [.read(devinNow.addingTimeInterval(600))])
+
+        let beforeAutomatic = trace.events.count
+        ticks.advance(299)
+        store.refreshIfDue()
+        #expect(store.row.isRefreshing == false)
+        ticks.advance(1)
+        store.refreshIfDue()
+        await settle(store)
+        #expect(Array(trace.events.dropFirst(beforeAutomatic)) == [.probe, .read(afterProbe)])
+        #expect(store.row.reading?.fetchedAt == devinNow)
+    }
+
+    @Test("Probe success with an unchanged cache keeps the reading; a failed probe still reads", arguments: [false, true])
+    func refreshKeepsLastKnownData(_ fails: Bool) async {
+        let ticks = DevinTicks(), trace = DevinTestTrace()
+        let original = reading(devinNow.addingTimeInterval(-120))
+        let outcomes = DevinOutcomes([.reading(original)])
+        let store = DevinUsageStore(clock: ticks.now, wallClock: { devinNow }, read: outcomes.next, probe: {
+            trace.append(.probe)
+            if fails { throw ProbeProcess.Failure.childExited }
+        })
+        defer { store.stop() }
+        store.setEnabled(true)
+        store.start(scheduleTimer: false)
+        await settle(store)
+
+        ticks.advance(60)
+        if fails { outcomes.push(.failed(.unreadable)) }
+        #expect(store.requestRefresh())
+        await settle(store)
+        #expect(trace.events == [.probe, .probe] && outcomes.count == 2)
+        #expect(store.row.reading == original)
+        #expect(store.row.failure == (fails ? .unreadable : nil))
+    }
+
+    @Test("Restart waits for the cancelled probe to finish, and termination prevents late reads")
+    func cancelRestartAndTerminate() async {
+        let ticks = DevinTicks(), trace = DevinTestTrace(), gate = DevinProbeGate()
+        let store = DevinUsageStore(clock: ticks.now, read: { now in
+            trace.append(.read(now))
+            return .noReading
+        }, probe: {
+            trace.append(.probe)
+            await gate.wait()
+            if Task.isCancelled { trace.append(.cancelled) }
+        }, terminationCleanup: { trace.append(.termination) })
+        defer { store.stop(); gate.release() }
+        store.setEnabled(true)
+        store.start(scheduleTimer: false)
+        await wait { gate.isWaiting }
+        ticks.advance(60)
+        store.setEnabled(false)
+        store.setEnabled(true)
+        store.start(scheduleTimer: false)
+        #expect(store.row.isRefreshing)
+        #expect(store.requestRefresh() == false)
+        gate.release()
+        await wait { gate.isWaiting && trace.events.count >= 3 }
+        #expect(trace.events == [.probe, .cancelled, .probe])
+
+        store.stopForTermination()
+        #expect(trace.events == [.probe, .cancelled, .probe, .termination])
+        #expect(store.row.isRefreshing == false && store.requestRefresh() == false)
+        store.start(scheduleTimer: false)
+        gate.release()
+        await wait { trace.events.last == .cancelled }
+        #expect(trace.events == [.probe, .cancelled, .probe, .termination, .cancelled])
+        #expect(store.row == DevinUsageRow() && store.canRequestRefresh == false)
     }
 
     @Test("A degraded reading stays degraded when the cache folder or its last file goes away")
@@ -478,8 +616,8 @@ struct DevinUsageStoreTests {
         #expect(status(reading: reading(fetched, reset: .some(nil)), spent: true, age: 8 * 86_400)?.text == "Last Devin reading expired after 7 days · updated 8d ago")
         #expect(status(reading: reading(fetched), age: 3 * 3_600).map { [$0.text: $0.warning] } == ["OK · updated 3h ago": false])
         #expect(status(refreshing: true)?.text == "Reading usage…" && status() == nil)
-        #expect(DevinStatus.caption(age: 3 * 3_600) == "Updated 3h ago · from Devin’s own cache")
-        #expect(DevinStatus.footnote == "Vigil reads the usage Devin last saved on this Mac. Devin saves it now and then, often when a session starts, so the value can be hours old.")
+        #expect(DevinStatus.caption(age: 3 * 3_600) == "Updated 3h ago")
+        #expect(DevinStatus.footnote == "Vigil tries to refresh usage through the Devin CLI, then reads the last saved value. The age shows when Devin last updated it.")
 
         // The store-backed status and menu-bar reason follow the same now.
         let reset = devinNow.addingTimeInterval(600)

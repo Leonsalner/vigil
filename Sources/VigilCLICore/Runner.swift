@@ -66,7 +66,7 @@ public struct CLIRunner {
                                                       Ask to use a banked reset (refresh up to 60 s, prompt up to 10 min);
                                                       --force needs the opt-in switch in Settings › Accounts
           vigil refresh [<account|provider>…] [--wait] [--json]
-                                                      Refresh now (15 s cooldown); same names as limits; --wait waits up to 60 s,
+                                                      Refresh eligible accounts; same names as limits; --wait waits up to 60 s,
                                                       then prints those limits
           vigil status [--json]                       Whether Vigil keeps the Mac awake, agent counts, T3 health,
                                                       any pending sleep request

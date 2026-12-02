@@ -63,7 +63,7 @@ struct DevinAccountBlock: View {
 /// "Found"/"Not found" while the account is off.
 @MainActor
 enum DevinStatus {
-    static let footnote = "Vigil reads the usage Devin last saved on this Mac. Devin saves it now and then, often when a session starts, so the value can be hours old."
+    static let footnote = "Vigil tries to refresh usage through the Devin CLI, then reads the last saved value. The age shows when Devin last updated it."
     static let noReadingMessage = "No Devin usage yet"
 
     static func resolve(
@@ -92,7 +92,7 @@ enum DevinStatus {
         (reading.weekly?.resetsAt == nil ? DevinUsageStore.expiredMessage : DevinUsageStore.spentMessage) + updated(age)
     }
 
-    static func caption(age: TimeInterval) -> String { "Updated \(UsageFormat.age(age)) ago · from Devin’s own cache" }
+    static func caption(age: TimeInterval) -> String { "Updated \(UsageFormat.age(age)) ago" }
 
     static func headerHelp(age: TimeInterval?) -> String { "Devin CLI cache" + (age.map { "; updated \(UsageFormat.age($0)) ago" } ?? "") }
 

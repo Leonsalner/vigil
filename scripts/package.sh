@@ -80,9 +80,9 @@ cat << 'EOF' > "${CONTENTS_DIR}/Info.plist"
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.1</string>
+    <string>1.2</string>
     <key>CFBundleVersion</key>
-    <string>1.1</string>
+    <string>1.2</string>
     <key>CFBundleIconFile</key>
     <string>AppIcon</string>
     <key>LSMinimumSystemVersion</key>
@@ -126,5 +126,5 @@ DMG_ROOT="${TMP_BUILD}/dmg"
 mkdir -p "${DMG_ROOT}"
 ditto "${APP_DIR}" "${DMG_ROOT}/Vigil.app"
 ln -s /Applications "${DMG_ROOT}/Applications"
-hdiutil create -volname Vigil -srcfolder "${DMG_ROOT}" -ov -format UDZO "${DIST_DIR}/Vigil-1.1.dmg"
+hdiutil create -volname Vigil -srcfolder "${DMG_ROOT}" -ov -format UDZO "${DIST_DIR}/Vigil-1.2.dmg"
 rm -rf "${TMP_BUILD}"

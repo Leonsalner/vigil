@@ -400,7 +400,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         let codex = usageStore, claude = [claudeUsageStore, claude2UsageStore]
         let nodes = PanelMenus.statusItem(
             store: store, settings: settings,
-            canRefresh: UsageRefresh.canRefresh(codex: codex, claude: claude, antigravity: self.antigravityUsageStore),
+            canRefresh: UsageRefresh.canRefresh(codex: codex, claude: claude, antigravity: self.antigravityUsageStore, devin: self.devinUsageStore),
             refreshDisabledReason: UsageRefresh.disabledReason(codex: codex, claude: claude, antigravity: self.antigravityUsageStore, devin: self.devinUsageStore),
             // Rechecked at action time: the cooldown or a probe may have changed since.
             refresh: { UsageRefresh.refreshIfAllowed(codex: codex, claude: claude, antigravity: self.antigravityUsageStore, devin: self.devinUsageStore) },
@@ -427,7 +427,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         let session = StatusMenuSession(
             menu: menu,
             refreshState: {
-                (UsageRefresh.canRefresh(codex: codex, claude: claude, antigravity: self.antigravityUsageStore), UsageRefresh.disabledReason(codex: codex, claude: claude, antigravity: self.antigravityUsageStore, devin: self.devinUsageStore))
+                (UsageRefresh.canRefresh(codex: codex, claude: claude, antigravity: self.antigravityUsageStore, devin: self.devinUsageStore), UsageRefresh.disabledReason(codex: codex, claude: claude, antigravity: self.antigravityUsageStore, devin: self.devinUsageStore))
             },
             changes: changes,
             onClose: { [weak self] in self?.statusItem.menu = nil }

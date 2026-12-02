@@ -94,8 +94,9 @@ final class ProbeProcess: @unchecked Sendable {
                 throw Failure.ioFailure
             }
             for fd in [input[1], output[0], errors[0]] {
-                _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
-                _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)
+                let flags = fcntl(fd, F_GETFL)
+                guard flags >= 0, fcntl(fd, F_SETFD, FD_CLOEXEC) == 0,
+                      fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0 else { throw Failure.ioFailure }
             }
             _ = fcntl(input[1], F_SETNOSIGPIPE, 1)
 
@@ -196,6 +197,30 @@ final class ProbeProcess: @unchecked Sendable {
             else if errno == EAGAIN { return nil }
             else { throw Failure.ioFailure }
         }
+    }
+
+    /// Waits for both streams to close and the leader to exit, without keeping any output.
+    func waitDiscardingOutput(until deadline: ContinuousClock.Instant) throws -> Int32? {
+        var scratch = [UInt8](repeating: 0, count: 16_384)
+        var stdoutEOF = false, stderrEOF = false
+        while ContinuousClock.now < deadline {
+            try throwIfCancelled()
+            // Read each pipe at most once per turn so continuous output can't starve the
+            // other stream or delay cancellation and deadline checks.
+            let stdoutCount = stdoutEOF ? 0 : try discard(from: stdoutFD, into: &scratch)
+            let stderrCount = stderrEOF ? 0 : try discard(from: stderrFD, into: &scratch)
+            stdoutEOF = stdoutCount == 0
+            stderrEOF = stderrCount == 0
+            if stdoutEOF, stderrEOF, let status = exitCode { return status }
+            if stdoutCount <= 0, stderrCount <= 0 { usleep(10_000) }
+        }
+        return nil
+    }
+
+    private func discard(from fd: Int32, into scratch: inout [UInt8]) throws -> Int {
+        let count = read(fd, &scratch, scratch.count)
+        guard count >= 0 || errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK else { throw Failure.ioFailure }
+        return count
     }
 
     /// Observe without reaping: cleanup still owns group termination and exact-child reaping.

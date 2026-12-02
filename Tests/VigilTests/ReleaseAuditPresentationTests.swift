@@ -146,14 +146,14 @@ struct ReleaseAuditPresentationTests {
 
     // MARK: - N9
 
-    @Test("N9: Refresh disabledReason says Devin updates on its own when Devin is the only enabled account")
-    func n9DevinOnlyDisabledReason() {
+    @Test("Devin keeps unified Refresh available through another provider’s cooldown")
+    func devinRefreshDuringCodexCooldown() async {
         let clock = FakeClock()
         let t = baseDate
         let codex = CodexUsageStore(
             clock: clock.now, wallClock: { t },
             probe: { _ in throw CodexUsageError.cancelled },
-            homeCheck: { _ in false }
+            homeCheck: { _ in true }
         )
         let claude = ClaudeUsageStore(
             clock: clock.now, wallClock: { t },
@@ -165,7 +165,7 @@ struct ReleaseAuditPresentationTests {
             probe: { throw AntigravityUsageError.cancelled },
             setupCheck: { .init(executableExists: false) }
         )
-        let devin = DevinUsageStore(clock: clock.now, wallClock: { t }, read: { _ in .noReading })
+        let devin = DevinUsageStore(clock: clock.now, wallClock: { t }, read: { _ in .notSetUp })
         defer { codex.stop(); claude.stop(); agy.stop(); devin.stop() }
 
         codex.setEnabled(false, for: .codex)
@@ -174,12 +174,18 @@ struct ReleaseAuditPresentationTests {
         agy.setEnabled(false)
         devin.setEnabled(true)
 
-        #expect(!UsageRefresh.canRefresh(codex: codex, claude: [claude], antigravity: agy))
-        #expect(UsageRefresh.disabledReason(codex: codex, claude: [claude], antigravity: agy, devin: devin) == "Devin updates on its own")
+        devin.start(scheduleTimer: false)
+        await waitUntil { devin.setup.folderExists == false }
 
-        // When another account is also enabled (even if not set up), Devin is no longer the only enabled account.
         codex.setEnabled(true, for: .codex)
-        #expect(UsageRefresh.disabledReason(codex: codex, claude: [claude], antigravity: agy, devin: devin) == "No usage account to refresh")
+        codex.start(scheduleTimer: false)
+        await waitUntil { !codex.isRefreshingAny }
+        #expect(codex.cooldownRemaining(.codex) == 15)
+        #expect(UsageRefresh.disabledReason(codex: codex, claude: [claude], antigravity: agy) == "Ready in 15s")
+        #expect(UsageRefresh.canRefresh(codex: codex, claude: [claude], antigravity: agy, devin: devin))
+        #expect(UsageRefresh.refreshIfAllowed(codex: codex, claude: [claude], antigravity: agy, devin: devin))
+        #expect(!codex.isRefreshingAny && devin.row.isRefreshing)
+        #expect(UsageRefresh.disabledReason(codex: codex, claude: [claude], antigravity: agy, devin: devin) == "Refreshing")
     }
 
     // MARK: - N5

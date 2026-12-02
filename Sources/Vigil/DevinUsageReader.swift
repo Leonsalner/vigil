@@ -38,6 +38,7 @@ public actor DevinUsageReader {
         let modified: Date
     }
 
+    nonisolated let userHome: URL
     private let folder: URL
     private var parsed: [String: (candidate: Candidate, file: DevinParsedFile)] = [:]
     private let readFile: FileReader
@@ -48,6 +49,7 @@ public actor DevinUsageReader {
         readFile: @escaping FileReader = DevinUsageReader.readBounded,
         sleep: @escaping Sleeper = { try? await Task.sleep(for: $0) }
     ) {
+        self.userHome = userHome
         folder = Self.folder(userHome: userHome)
         self.readFile = readFile
         self.sleep = sleep

@@ -899,8 +899,8 @@ public enum Claude2Folder {
 }
 
 /// The unified "Refresh usage" and panel-open refresh (D2 amendment 2026-09-25). Each account
-/// keeps its own single-flight and 15 s cooldown; a Claude row paused after unexpected activity
-/// is skipped and needs an explicit Retry Claude.
+/// keeps its own single-flight and probe throttle. A Claude row paused after unexpected
+/// activity is skipped and needs an explicit Retry Claude.
 @MainActor
 public enum UsageRefresh {
     @discardableResult
@@ -913,24 +913,25 @@ public enum UsageRefresh {
         return started
     }
 
-    /// The status menu row and the panel's ⌘R: rechecked at action time, so nothing starts
-    /// during a cooldown or while every account is busy.
+    /// The status menu row and the panel's ⌘R recheck eligibility at action time.
     @discardableResult
     public static func refreshIfAllowed(codex: CodexUsageStore, claude: [ClaudeUsageStore], antigravity: AntigravityUsageStore? = nil, devin: DevinUsageStore? = nil) -> Bool {
-        guard canRefresh(codex: codex, claude: claude, antigravity: antigravity) else { return false }
+        guard canRefresh(codex: codex, claude: claude, antigravity: antigravity, devin: devin) else { return false }
         return userInitiated(codex: codex, claude: claude, antigravity: antigravity, devin: devin)
     }
 
-    public static func canRefresh(codex: CodexUsageStore, claude: [ClaudeUsageStore], antigravity: AntigravityUsageStore? = nil) -> Bool {
-        codex.canRefreshAny || claude.contains(where: \.canRequestRefresh) || antigravity?.canRequestRefresh == true
+    public static func canRefresh(codex: CodexUsageStore, claude: [ClaudeUsageStore], antigravity: AntigravityUsageStore? = nil, devin: DevinUsageStore? = nil) -> Bool {
+        codex.canRefreshAny || claude.contains(where: \.canRequestRefresh)
+            || antigravity?.canRequestRefresh == true || devin?.canRequestRefresh == true
     }
 
-    public static func isRefreshing(codex: CodexUsageStore, claude: [ClaudeUsageStore], antigravity: AntigravityUsageStore? = nil) -> Bool {
-        codex.isRefreshingAny || claude.contains(where: \.row.isRefreshing) || antigravity?.row.isRefreshing == true
+    public static func isRefreshing(codex: CodexUsageStore, claude: [ClaudeUsageStore], antigravity: AntigravityUsageStore? = nil, devin: DevinUsageStore? = nil) -> Bool {
+        codex.isRefreshingAny || claude.contains(where: \.row.isRefreshing)
+            || antigravity?.row.isRefreshing == true || devin?.row.isRefreshing == true
     }
 
-    /// "Check Again" when no usage source is shown: re-reads setup metadata for every source,
-    /// then probes only those now set up and eligible. An absent source is never launched.
+    /// "Check Again" when no usage source is shown: rechecks setup and refreshes eligible
+    /// accounts. Devin can refresh before its cache exists.
     @discardableResult
     public static func checkAgain(codex: CodexUsageStore, claude: [ClaudeUsageStore], antigravity: AntigravityUsageStore? = nil, devin: DevinUsageStore? = nil) -> Bool {
         antigravity?.checkSetup()
@@ -941,8 +942,8 @@ public enum UsageRefresh {
 
     /// Why the unified control is disabled; nil when it can refresh something.
     public static func disabledReason(codex: CodexUsageStore, claude: [ClaudeUsageStore], antigravity: AntigravityUsageStore? = nil, devin: DevinUsageStore? = nil) -> String? {
-        if canRefresh(codex: codex, claude: claude, antigravity: antigravity) { return nil }
-        if isRefreshing(codex: codex, claude: claude, antigravity: antigravity) { return "Refreshing" }
+        if canRefresh(codex: codex, claude: claude, antigravity: antigravity, devin: devin) { return nil }
+        if isRefreshing(codex: codex, claude: claude, antigravity: antigravity, devin: devin) { return "Refreshing" }
         if allOff(codex: codex, claude: claude, antigravity: antigravity, devin: devin) { return allOffReason }
         var cooldowns = CodexAccountID.allCases.compactMap {
             codex.availability($0).isVisible ? codex.cooldownRemaining($0) : nil
@@ -955,12 +956,6 @@ public enum UsageRefresh {
         if antigravity?.isPausedAfterActivity == true { return "Antigravity paused — use Retry Antigravity" }
         if let paused = claude.first(where: \.isPausedAfterActivity) {
             return paused.account == .claude ? "Claude paused — use Retry Claude" : "Claude 2 paused — use Retry Claude 2"
-        }
-        if devin?.isEnabled == true,
-           codex.enabledAccounts.isEmpty,
-           !claude.contains(where: \.isEnabled),
-           antigravity?.isEnabled != true {
-            return "Devin updates on its own"
         }
         return "No usage account to refresh"
     }

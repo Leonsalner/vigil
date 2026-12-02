@@ -22,11 +22,11 @@ extension DevinUsageError {
     }
 }
 
-/// DV1: the optional Devin account. A passive, read-only read of the Devin CLI's own cache at
-/// the usage cadence; no child process, credential or cooldown.
+/// DV1: the optional Devin account. Best-effort CLI refresh followed by a read of Devin's cache.
 @MainActor
 public final class DevinUsageStore: ObservableObject {
     public typealias Read = @Sendable (Date) async -> DevinUsageOutcome
+    public typealias Probe = @Sendable () async throws -> Void
     public typealias ClearCache = @Sendable () async -> Void
     /// Read-only setup metadata; nil means not determined.
     public struct Setup: Equatable, Sendable {
@@ -39,6 +39,7 @@ public final class DevinUsageStore: ObservableObject {
 
     /// A reading this young without a read error is current; older is last known.
     public static let freshFor: TimeInterval = 3_600
+    private static let probeInterval: TimeInterval = 60
     /// Only readings first seen within this age of `fetched_at` train history.
     static let historyAge: TimeInterval = 600
     static let historyKey = QuotaKey(provider: "devin", slot: "devin", durationMinutes: 10_080)
@@ -55,9 +56,12 @@ public final class DevinUsageStore: ObservableObject {
     private let wallClock: @Sendable () -> Date
     private let read: Read
     private let clearCache: ClearCache
+    private let probe: Probe
+    private let terminationCleanup: @Sendable () -> Void
     let history: QuotaHistory?
     private let lastUsage: LastUsageCache?
     private var lastAttempt: ContinuousClock.Instant?
+    private var lastProbeAttempt: ContinuousClock.Instant?
     private var generation: UInt64 = 0
     /// Bumped by clearHistory, so a read already in flight still updates the row but never history.
     private var historyEpoch: UInt64 = 0
@@ -69,7 +73,9 @@ public final class DevinUsageStore: ObservableObject {
     private var isTerminating = false
 
     public convenience init(reader: DevinUsageReader = DevinUsageReader(), history: QuotaHistory? = nil, lastUsage: LastUsageCache? = nil) {
-        self.init(read: { await reader.read(now: $0) }, clearCache: { await reader.clearCache() }, history: history, lastUsage: lastUsage)
+        let probe = DevinUsageProbe(configuration: .init(userHome: reader.userHome))
+        self.init(read: { await reader.read(now: $0) }, clearCache: { await reader.clearCache() },
+                  probe: probe.refresh, terminationCleanup: probe.stopForTermination, history: history, lastUsage: lastUsage)
     }
 
     public init(
@@ -77,6 +83,8 @@ public final class DevinUsageStore: ObservableObject {
         wallClock: @escaping @Sendable () -> Date = Date.init,
         read: @escaping Read,
         clearCache: @escaping ClearCache = {},
+        probe: @escaping Probe = {},
+        terminationCleanup: @escaping @Sendable () -> Void = {},
         history: QuotaHistory? = nil,
         lastUsage: LastUsageCache? = nil
     ) {
@@ -84,6 +92,8 @@ public final class DevinUsageStore: ObservableObject {
         self.wallClock = wallClock
         self.read = read
         self.clearCache = clearCache
+        self.probe = probe
+        self.terminationCleanup = terminationCleanup
         self.history = history
         self.lastUsage = lastUsage
     }
@@ -110,15 +120,16 @@ public final class DevinUsageStore: ObservableObject {
     }
 
     private func reset() {
-        generation &+= 1
-        task?.cancel()
-        task = nil
         row = DevinUsageRow()
         setup = Setup()
         lastAttempt = nil
         lastUsage?.remove("devin")
-        let clearCache = self.clearCache
-        clearTask = Task { await clearCache() }
+        let clearCache = self.clearCache, pendingClear = clearTask, previous = task
+        clearTask = Task {
+            await previous?.value
+            await pendingClear?.value
+            await clearCache()
+        }
     }
 
     public func start(scheduleTimer: Bool = true) {
@@ -134,7 +145,6 @@ public final class DevinUsageStore: ObservableObject {
         timer = nil
         generation &+= 1
         task?.cancel()
-        task = nil
         row.isRefreshing = false
     }
 
@@ -142,17 +152,23 @@ public final class DevinUsageStore: ObservableObject {
         guard !isTerminating else { return }
         isTerminating = true
         stop()
+        terminationCleanup()
     }
 
-    /// Reads are cheap, so a wake re-reads at once.
+    /// A wake requests usage immediately, subject to the same probe throttle as manual refresh.
     public func handleWake() {
         requestRefresh()
     }
 
-    /// Panel open, unified refresh, Check Again and the CLI: re-reads unless a read is in flight.
+    /// An idle running store can refresh even when the probe will be skipped or the cache is absent.
+    public var canRequestRefresh: Bool {
+        isEnabled && isRunning && !isTerminating && !row.isRefreshing
+    }
+
+    /// Panel open, unified refresh, Check Again and the CLI share this single flight.
     @discardableResult
     public func requestRefresh() -> Bool {
-        guard isRunning, !isTerminating, task == nil else { return false }
+        guard canRequestRefresh else { return false }
         begin()
         return true
     }
@@ -191,7 +207,7 @@ public final class DevinUsageStore: ObservableObject {
     }
 
     func refreshIfDue() {
-        guard isRunning, !isTerminating, task == nil else { return }
+        guard canRequestRefresh else { return }
         if let lastAttempt, lastAttempt.duration(to: clock()) < .seconds(cadence) { return }
         begin()
     }
@@ -202,13 +218,25 @@ public final class DevinUsageStore: ObservableObject {
         let current = generation
         let epoch = historyEpoch
         row.isRefreshing = true
-        let read = self.read, pending = clearTask, now = wallClock()
+        let read = self.read, probe = self.probe, pending = clearTask, previous = task
         task = Task { [weak self] in
+            // A stopped generation may still be cleaning up its process group.
+            await previous?.value
             await pending?.value
             guard !Task.isCancelled else { return }
+            if self?.takeProbeAttempt() == true { try? await probe() }
+            guard !Task.isCancelled, let now = self?.wallClock() else { return }
             let outcome = await read(now)
             self?.finish(generation: current, epoch: epoch, outcome: outcome)
         }
+    }
+
+    private func takeProbeAttempt() -> Bool {
+        if let age = age(), age < Self.probeInterval { return false }
+        let now = clock()
+        if let lastProbeAttempt, lastProbeAttempt.duration(to: now) < .seconds(Self.probeInterval) { return false }
+        lastProbeAttempt = now
+        return true
     }
 
     private func finish(generation finished: UInt64, epoch: UInt64, outcome: DevinUsageOutcome) {

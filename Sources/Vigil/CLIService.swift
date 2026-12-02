@@ -196,7 +196,7 @@ public final class CLIService {
         let row = store.row
         guard let reading = row.reading else {
             if let failure = row.failure { return .init(id: "devin", status: .failed, refreshing: row.isRefreshing, error: failure.displayMessage) }
-            if store.availability == .notSetUp { return .init(id: "devin", status: .failed, error: "Not set up") }
+            if store.availability == .notSetUp { return .init(id: "devin", status: .failed, refreshing: row.isRefreshing, error: "Not set up") }
             return .init(id: "devin", status: .unknown, refreshing: row.isRefreshing, error: row.noReading ? "No Devin usage yet" : nil)
         }
         let stale = store.isAccountStale(at: now), spent = store.isSpent(at: now)
@@ -274,8 +274,8 @@ public final class CLIService {
                 }
             } else if id == "devin" {
                 guard let store = devin, store.isEnabled else { skipped.append(.init(account: id, reason: "disabled")); continue }
-                store.requestRefresh()
-                skipped.append(.init(account: id, reason: store.availability == .notSetUp ? "not set up" : "passive"))
+                if store.requestRefresh() { started.append(id) }
+                else { skipped.append(.init(account: id, reason: store.row.isRefreshing ? "refreshing" : "unavailable")) }
             } else if let store = claude.first(where: { $0.account.rawValue == id }) {
                 if store.requestRefresh() { started.append(id) } else { skipped.append(claudeSkip(store)) }
             }

@@ -122,7 +122,7 @@ public struct PanelView: View {
                 .keyboardShortcut(",")
                 .hidden()
         )
-        // ⌘R while the panel is open, as the right-click menu's row; skipped during the cooldown.
+        // ⌘R while the panel is open refreshes eligible accounts, as the right-click menu does.
         .background(
             Button("Refresh Usage") {
                 UsageRefresh.refreshIfAllowed(codex: usageStore, claude: [claudeUsageStore, settings.claude2Store], antigravity: settings.antigravityStore,

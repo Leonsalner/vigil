@@ -368,7 +368,7 @@ struct CLIServiceTests {
         #expect(service.refresh(account: "antigravity") == skip("paused"))
     }
 
-    @Test("Devin limits report age from fetched_at without duplicate OK error text; refresh devin is disabled when off and skipped as passive when on")
+    @Test("Devin limits report age from fetched_at without duplicate OK error text; refresh reports Devin work from start to finish")
     func devinLimitsAndRefresh() async throws {
         final class Box: @unchecked Sendable {
             private let lock = NSLock()
@@ -412,7 +412,7 @@ struct CLIServiceTests {
         let text = CLIText.limits(LimitsReport(vigilRunning: true, generatedAt: fixtureNow, accounts: [fresh]), now: fixtureNow)
         #expect(text.hasPrefix("devin · fresh · updated 5m ago\n  weekly 13% used · ") && !text.contains("OK"))
 
-        #expect(service.refresh(account: "devin") == RefreshReport(started: [], skipped: [.init(account: "devin", reason: "passive")]))
+        #expect(service.refresh(account: "devin") == RefreshReport(started: ["devin"], skipped: []))
         try await settle()
         #expect(box.reads == 2)
 
@@ -445,7 +445,11 @@ struct CLIServiceTests {
         missing.start(scheduleTimer: false)
         try await waitUntil { missing.setup.folderExists == false }
         #expect(other.limits().accounts.last == AccountLimits(id: "devin", status: .failed, error: "Not set up"))
-        #expect(other.refresh(account: "devin").skipped == [RefreshReport.Skip(account: "devin", reason: "not set up")])
+        #expect(other.refresh(account: "devin") == RefreshReport(started: ["devin"], skipped: []))
+        #expect(other.limits().accounts.last == AccountLimits(id: "devin", status: .failed, refreshing: true, error: "Not set up"))
+        #expect(other.refresh(account: "devin").skipped == [.init(account: "devin", reason: "refreshing")])
+        missing.stopForTermination()
+        #expect(other.refresh(account: "devin").skipped == [.init(account: "devin", reason: "unavailable")])
         let reset = await other.respond(CLIRequest(.reset, account: "devin"))
         #expect(reset.error == "Devin has no banked resets")
     }
@@ -589,7 +593,7 @@ struct CLIRunnerTests {
         let usage = runner(Self.notRunning).usage
         #expect(usage.contains("names: codex, codex1, codex2, claude, claude1, claude2, antigravity, agy, devin"))
         #expect(usage.contains("vigil refresh [<account|provider>…] [--wait] [--json]"))
-        #expect(usage.contains("Refresh now (15 s cooldown); same names as limits; --wait waits up to 60 s,\n"))
+        #expect(usage.contains("Refresh eligible accounts; same names as limits; --wait waits up to 60 s,\n"))
         #expect(usage.contains("then prints those limits"))
         #expect(!usage.contains("--account"))
     }
