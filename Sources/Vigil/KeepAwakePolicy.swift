@@ -397,7 +397,8 @@ public enum KeepAwakePolicy {
             return .released(.stopGraceExpired, memory: memory)
         }
 
-        if inputs.threads.isEmpty || open.contains(where: \.hasRunningAgentActivity) {
+        // A healthy read may be empty now that idle threads older than a day are skipped.
+        if (!healthy && inputs.threads.isEmpty) || open.contains(where: \.hasRunningAgentActivity) {
             return .released(.noData, memory: memory)
         }
         return .released(.allIdle, memory: memory)

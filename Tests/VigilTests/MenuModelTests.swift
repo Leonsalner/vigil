@@ -16,7 +16,7 @@ struct MenuModelTests {
         #expect(LowBatteryCustom.availablePollIntervals.map(MenuLabels.seconds) == ["5 s", "10 s", "30 s", "60 s"])
         #expect(LowBatteryCustom.availableUsageCadences.map(MenuLabels.minutes) == ["5 min", "15 min", "30 min", "1 hour"])
         #expect(LowBatteryCustom.availableGraceCaps.map(MenuLabels.minutes) == ["1 min", "2 min", "5 min"])
-        #expect(ThreadStore.availableIntervals.map(MenuLabels.seconds) == ["1 s", "2 s", "5 s", "10 s"])
+        #expect(ThreadStore.availableIntervals.map(MenuLabels.seconds) == ["1 s", "2 s", "5 s", "10 s", "15 s", "30 s"])
         #expect(SettingsStore.availableUsageCadences.map(MenuLabels.every) == ["Every 5 min", "Every 10 min", "Every 15 min", "Every 30 min"])
     }
 

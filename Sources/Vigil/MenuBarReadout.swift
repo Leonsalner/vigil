@@ -401,6 +401,7 @@ public struct MenuBarPreferences: Equatable, Sendable {
     public var limits: MenuBarLimit.Selection
     /// The default rule for every ticked limit without its own.
     public var showUsage: MenuBarShowUsage
+    public var hideFullLimits: Bool
     public var labels: MenuBarLabelStyle
     public var windowNames: MenuBarWindowNames
     public var codexMarker: MenuBarCodexMarker
@@ -417,6 +418,7 @@ public struct MenuBarPreferences: Equatable, Sendable {
         mode: MenuBarMode = .defaultValue,
         limits: MenuBarLimit.Selection = MenuBarLimit.defaultSelection,
         showUsage: MenuBarShowUsage = .defaultValue,
+        hideFullLimits: Bool = false,
         labels: MenuBarLabelStyle = .defaultValue,
         windowNames: MenuBarWindowNames = .whenAmbiguous,
         waitingCount: MenuBarWaitingCount = .defaultValue,
@@ -431,6 +433,7 @@ public struct MenuBarPreferences: Equatable, Sendable {
         self.mode = mode
         self.limits = limits
         self.showUsage = showUsage
+        self.hideFullLimits = hideFullLimits
         self.labels = labels
         self.windowNames = windowNames
         self.waitingCount = waitingCount
@@ -901,6 +904,7 @@ public enum MenuBarReadoutFormatter {
                 let slot = dashSlot(item, identity: .window(account.account, kind), account: account, field: field, input: input)
                 return Resolution(item: item, slot: slot, reason: reasonText(["invalid value"], account))
             }
+            guard !hideFull(window, input: input) else { return Resolution(item: item, slot: nil) }
             let degraded = account.isDegraded || account.isRetained(window)
             let slot = numericSlot(item, account: account, window: window, percent: percent, degraded: degraded, field: field, input: input)
             return Resolution(item: item, slot: slot)
@@ -942,7 +946,7 @@ public enum MenuBarReadoutFormatter {
         }
         incomplete = incomplete || !windowGaps.isEmpty
 
-        guard let winner = highestUsedCandidate(account) else {
+        guard let winner = highestUsedCandidate(account, input: input) else {
             if anyFailure {
                 let slot = MenuBarSlot(
                     identity: .window(account.account, .fiveHour),
@@ -975,9 +979,9 @@ public enum MenuBarReadoutFormatter {
         _ item: MenuBarLimit, account: MenuBarAccountInput, input: MenuBarInput
     ) -> [Resolution] {
         guard let threshold = input.preferences.highestAlso.threshold,
-              let winner = highestUsedCandidate(account) else { return [] }
+              let winner = highestUsedCandidate(account, input: input) else { return [] }
         return account.windows.compactMap { window -> Resolution? in
-            guard window.kind != winner.input.kind, let percent = validPercent(window.window), percent >= threshold else { return nil }
+            guard !hideFull(window, input: input), window.kind != winner.input.kind, let percent = validPercent(window.window), percent >= threshold else { return nil }
             let degraded = account.isDegraded || account.isRetained(window)
             var slot = numericSlot(item, account: account, window: window, percent: percent,
                                    degraded: degraded, field: .compact, input: input)
@@ -992,10 +996,15 @@ public enum MenuBarReadoutFormatter {
         return (winner.input.kind, windowName(winner.input.kind, winner.input.name), winner.percent)
     }
 
-    private static func highestUsedCandidate(_ account: MenuBarAccountInput) -> Candidate? {
+    private static func hideFull(_ window: MenuBarWindowInput, input: MenuBarInput) -> Bool {
+        input.preferences.hideFullLimits && (validPercent(window.window) ?? -1) >= 100
+            && (window.window.resetsAt.map { $0 > input.now } ?? false)
+    }
+
+    private static func highestUsedCandidate(_ account: MenuBarAccountInput, input: MenuBarInput? = nil) -> Candidate? {
         guard account.phase == .hasData else { return nil }
         return account.windows.compactMap { window -> Candidate? in
-            guard let percent = validPercent(window.window) else { return nil }
+            guard let percent = validPercent(window.window), input.map({ !hideFull(window, input: $0) }) ?? true else { return nil }
             return Candidate(account: account, input: window, percent: percent,
                              degraded: account.isDegraded || account.isRetained(window))
         }.min(by: isTighter)

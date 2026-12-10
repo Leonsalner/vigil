@@ -81,7 +81,7 @@ struct LowBatteryModeTests {
 
     @Test("Custom defaults and options match the approved prototype")
     func customDefaults() {
-        #expect(LowBatteryCustom.defaults == LowBatteryCustom(pollInterval: 10, usageCadence: 900, graceCap: 60))
+        #expect(LowBatteryCustom.defaults == LowBatteryCustom(pollInterval: 30, usageCadence: 900, graceCap: 60))
         #expect(LowBatteryCustom.availablePollIntervals == [5, 10, 30, 60])
         #expect(LowBatteryCustom.availableUsageCadences == [300, 900, 1800, 3600])
         #expect(LowBatteryCustom.availableGraceCaps == [60, 120, 300])

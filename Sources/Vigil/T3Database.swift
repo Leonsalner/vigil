@@ -126,15 +126,54 @@ public final class T3Database: @unchecked Sendable {
     """
 
     /// Lineage from the thread payload; the subagents table adds a fallback parent and running agents.
-    static func stateV2Query(subagents: Bool, roster: Bool = false, projectRoot: Bool = false) -> String {
+    /// `recentOnly` reads threads updated since the bound cutoff (`?1`) or with any live signal, plus
+    /// their ancestors; older idle threads change nothing Vigil shows or holds for.
+    static func stateV2Query(subagents: Bool, roster: Bool = false, projectRoot: Bool = false,
+                             recentOnly: Bool = false) -> String {
         let lineage = """
         CASE WHEN json_valid(t.payload_json)
                AND json_extract(t.payload_json, '$.lineage.relationshipToParent') = 'subagent'
              THEN json_extract(t.payload_json, '$.lineage.parentThreadId') END
         """
-        let columns = subagents ? """
+        let parent = subagents ? """
         COALESCE(\(lineage), (SELECT s.thread_id FROM orchestration_v2_projection_subagents AS s
-                               WHERE s.child_thread_id = t.thread_id LIMIT 1)) AS parent_thread_id,
+                               WHERE s.child_thread_id = t.thread_id LIMIT 1))
+        """ : lineage
+        let liveSubagents = subagents ? """
+          UNION SELECT thread_id FROM orchestration_v2_projection_subagents
+                WHERE status IN ('pending', 'running', 'waiting')
+          UNION SELECT child_thread_id FROM orchestration_v2_projection_subagents
+                WHERE status IN ('pending', 'running', 'waiting')
+        """ : ""
+        let liveRoster = roster ? """
+          UNION SELECT pt.thread_id FROM orchestration_v2_projection_provider_threads AS pt
+                JOIN orchestration_v2_projection_provider_sessions AS s
+                  ON s.provider_session_id = pt.provider_session_id
+                WHERE s.status IN ('ready', 'running') AND json_valid(pt.payload_json)
+                  AND json_type(pt.payload_json, '$.pendingBackgroundTasks') = 'array'
+                  AND json_array_length(pt.payload_json, '$.pendingBackgroundTasks') > 0
+        """ : ""
+        let recentCTEs = recentOnly ? """
+        , active AS (
+          SELECT thread_id FROM orchestration_v2_projection_threads
+          WHERE deleted_at IS NULL AND archived_at IS NULL AND julianday(updated_at) >= julianday(?1)
+          UNION SELECT thread_id FROM orchestration_v2_projection_provider_turns WHERE status = 'running'
+          UNION SELECT thread_id FROM orchestration_v2_projection_runtime_requests
+                WHERE status = 'pending' AND resolved_at IS NULL
+          UNION SELECT thread_id FROM orchestration_v2_projection_plans
+                WHERE kind = 'proposed_plan' AND status = 'active'
+          UNION SELECT thread_id FROM unknown_summary
+        \(liveSubagents)\(liveRoster)
+        ), kept(thread_id) AS (
+          SELECT thread_id FROM active
+          UNION
+          SELECT \(parent) FROM kept
+          JOIN orchestration_v2_projection_threads AS t ON t.thread_id = kept.thread_id
+          WHERE \(parent) IS NOT NULL
+        )
+        """ : ""
+        let columns = subagents ? """
+        \(parent) AS parent_thread_id,
                (SELECT COUNT(*) FROM orchestration_v2_projection_subagents AS s
                 WHERE s.thread_id = t.thread_id
                   AND s.status IN ('pending', 'running', 'waiting')) AS running_subagent_count,
@@ -145,7 +184,7 @@ public final class T3Database: @unchecked Sendable {
         \(lineage) AS parent_thread_id, 0 AS running_subagent_count, 0 AS subagent_running,
         """
         return """
-    WITH unknown_signals AS (
+    WITH \(recentOnly ? "RECURSIVE " : "")unknown_signals AS (
       SELECT v.thread_id, COALESCE(v.status, 'null') AS raw_state
       FROM orchestration_v2_projection_provider_turns AS v
       WHERE CASE
@@ -173,7 +212,7 @@ public final class T3Database: @unchecked Sendable {
     ), unknown_summary AS (
       SELECT thread_id, GROUP_CONCAT(DISTINCT raw_state) AS unknown_turn_states
       FROM unknown_signals GROUP BY thread_id
-    )
+    )\(recentCTEs)
     SELECT t.thread_id, t.title, t.project_id, p.title AS project_title, t.updated_at,
            CASE WHEN json_valid(t.payload_json)
                 THEN json_extract(t.payload_json, '$.snoozedUntil') END AS snoozed_until,
@@ -215,6 +254,7 @@ public final class T3Database: @unchecked Sendable {
     LEFT JOIN projection_projects AS p ON p.project_id = t.project_id
     LEFT JOIN unknown_summary AS u ON u.thread_id = t.thread_id
     WHERE t.deleted_at IS NULL AND t.archived_at IS NULL
+      \(recentOnly ? "AND t.thread_id IN (SELECT thread_id FROM kept)" : "")
     ORDER BY t.updated_at DESC, t.thread_id;
     """
     }
@@ -233,14 +273,26 @@ public final class T3Database: @unchecked Sendable {
         selectedPath(in: defaultUserdataDirectory)
     }
 
-    public init(databasePath: String? = nil) {
+    /// The app's statev2 read window: idle threads untouched this long are skipped (CPU spin, 2026-12-10).
+    public static let recentThreadWindow: TimeInterval = 24 * 60 * 60
+    /// nil reads every live thread.
+    private let recentWindow: TimeInterval?
+    private let now: @Sendable () -> Date
+
+    public init(databasePath: String? = nil, recentWindow: TimeInterval? = nil,
+                now: @escaping @Sendable () -> Date = { Date() }) {
         self.userdataDirectory = databasePath == nil ? Self.defaultUserdataDirectory : nil
         self.databasePath = databasePath ?? Self.defaultDatabasePath()
+        self.recentWindow = recentWindow
+        self.now = now
     }
 
-    init(userdataDirectory: String) {
+    init(userdataDirectory: String, recentWindow: TimeInterval? = nil,
+         now: @escaping @Sendable () -> Date = { Date() }) {
         self.userdataDirectory = userdataDirectory
         self.databasePath = Self.selectedPath(in: userdataDirectory)
+        self.recentWindow = recentWindow
+        self.now = now
     }
 
     deinit {
@@ -343,11 +395,21 @@ public final class T3Database: @unchecked Sendable {
                                       has: ["thread_id", "child_thread_id", "status"])
             let roster = try table("orchestration_v2_projection_provider_threads", in: db, has: ["payload_json"])
             let projectRoot = try table("projection_projects", in: db, has: ["workspace_root"])
-            let query = Self.stateV2Query(subagents: subagents, roster: roster, projectRoot: projectRoot)
+            let query = Self.stateV2Query(subagents: subagents, roster: roster, projectRoot: projectRoot,
+                                          recentOnly: recentWindow != nil)
             let result = sqlite3_prepare_v2(db, query, -1, &stmt, nil)
             guard result == SQLITE_OK, let stmt else {
                 if let stmt { sqlite3_finalize(stmt) }
                 throw T3DatabaseError.prepareFailed(code: result, message: String(cString: sqlite3_errmsg(db)))
+            }
+            if let recentWindow {
+                let cutoff = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+                    .format(now().addingTimeInterval(-recentWindow))
+                let bound = sqlite3_bind_text(stmt, 1, cutoff, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
+                guard bound == SQLITE_OK else {
+                    sqlite3_finalize(stmt)
+                    throw T3DatabaseError.prepareFailed(code: bound, message: String(cString: sqlite3_errmsg(db)))
+                }
             }
             return stmt
         }

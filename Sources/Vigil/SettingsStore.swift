@@ -44,6 +44,7 @@ public final class SettingsStore: ObservableObject {
         static let menuBarUsageItems = "menuBarUsageItems"
         static let menuBarLimits = "menuBarLimits"
         static let menuBarShowUsage = "menuBarShowUsage"
+        static let menuBarHideFullLimits = "menuBarHideFullLimits"
         static let menuBarWindowNames = "menuBarWindowNames"
         static let menuBarLabels = "menuBarLabels"
         static let menuBarWaitingCount = "menuBarWaitingCount"
@@ -99,7 +100,7 @@ public final class SettingsStore: ObservableObject {
             panelShortcut, pollInterval, waitingGrace, afterAgentsStop, unknownRetry,
             batteryThreshold, usageCadence, lowBatteryMode, lowBatteryPollInterval, lowBatteryUsageCadence,
             lowBatteryGraceCap, accountNicknames, menuBarCodexMarker, menuBarAccountBadges, menuBarMode,
-            menuBarUsageItems, menuBarLimits, menuBarShowUsage, menuBarWindowNames, menuBarLabels, menuBarWaitingCount,
+            menuBarUsageItems, menuBarLimits, menuBarShowUsage, menuBarHideFullLimits, menuBarWindowNames, menuBarLabels, menuBarWaitingCount,
             menuBarFiveHourMarker, menuBarWeeklyMarker, menuBarMarkerPosition, menuBarMarkerScope, menuBarHighestAlso, manualHoldsHonorCutoff,
             closedLidProtection, sleepOnLidClosedRelease, sleepWhenAgentsFinish, sleepWhenHoldEnds, agentSleep, cliResetWithoutAsking, notificationsEnabled,
             notifyNeedsYou, notifyUsageHigh, notifyUsageThreshold, notifyUsageReset, notifyHoldEnding,
@@ -242,6 +243,9 @@ public final class SettingsStore: ObservableObject {
     }
     @Published public var menuBarShowUsage: MenuBarShowUsage {
         didSet { storage.set(menuBarShowUsage.rawValue, forKey: Key.menuBarShowUsage) }
+    }
+    @Published public var menuBarHideFullLimits: Bool {
+        didSet { storage.set(menuBarHideFullLimits, forKey: Key.menuBarHideFullLimits) }
     }
     @Published public var menuBarWindowNames: MenuBarWindowNames {
         didSet { storage.set(menuBarWindowNames.rawValue, forKey: Key.menuBarWindowNames) }
@@ -455,7 +459,7 @@ public final class SettingsStore: ObservableObject {
             stored(key, options) ?? fallback
         }
         panelShortcut = PanelShortcut.load(storage.object(forKey: Key.panelShortcut))
-        pollInterval = load(Key.pollInterval, ThreadStore.availableIntervals, default: 2)
+        pollInterval = load(Key.pollInterval, ThreadStore.availableIntervals, default: 10)
         if let value = stored(Key.afterAgentsStop, ThreadStore.availableAfterAgentsStop) {
             afterAgentsStop = value
         } else if let legacy = stored(Key.waitingGrace, ThreadStore.availableAfterAgentsStop) {
@@ -490,6 +494,7 @@ public final class SettingsStore: ObservableObject {
         menuBarLimits = MenuBarLimit.load(storage.object(forKey: Key.menuBarLimits))
             ?? MenuBarLimit.migrate(storage.object(forKey: Key.menuBarUsageItems))
         menuBarShowUsage = storedRaw(Key.menuBarShowUsage, default: MenuBarShowUsage.defaultValue)
+        menuBarHideFullLimits = load(Key.menuBarHideFullLimits, [false, true], default: false)
         menuBarWindowNames = storedRaw(Key.menuBarWindowNames, default: MenuBarWindowNames.whenAmbiguous)
         menuBarLabels = storedRaw(Key.menuBarLabels, default: MenuBarLabelStyle.defaultValue)
         menuBarWaitingCount = storedRaw(Key.menuBarWaitingCount, default: MenuBarWaitingCount.defaultValue)
@@ -621,7 +626,7 @@ public final class SettingsStore: ObservableObject {
                     return antigravityStore.visibleBuckets.contains { $0.id == id }
                 }
                 return true
-            }, showUsage: menuBarShowUsage,
+            }, showUsage: menuBarShowUsage, hideFullLimits: menuBarHideFullLimits,
             labels: menuBarLabels, windowNames: menuBarWindowNames, waitingCount: menuBarWaitingCount,
             codexMarker: menuBarCodexMarker, badges: menuBarAccountBadges,
             fiveHourMarker: menuBarFiveHourMarker, weeklyMarker: menuBarWeeklyMarker,

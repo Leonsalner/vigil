@@ -41,7 +41,7 @@ public final class ThreadStore: ObservableObject {
     @Published public private(set) var health: ReadHealth = .unavailable(error: "Initializing...")
     /// The typed reason for the latest failed read; nil after a healthy read or before the first.
     @Published public private(set) var readProblem: T3ReadProblem?
-    @Published public var pollInterval: TimeInterval = 2.0 {
+    @Published public var pollInterval: TimeInterval = 10.0 {
         didSet {
             if pollInterval != oldValue {
                 restartPollingTimer()
@@ -149,7 +149,7 @@ public final class ThreadStore: ObservableObject {
         memory: KeepAwakeMemory()
     )
 
-    public static let availableIntervals: [TimeInterval] = [1.0, 2.0, 5.0, 10.0]
+    public static let availableIntervals: [TimeInterval] = [1.0, 2.0, 5.0, 10.0, 15.0, 30.0]
     public static let availableAfterAgentsStop: [TimeInterval] = [60, 5 * 60, 15 * 60, 30 * 60]
     public static let availableUnknownRetry: [TimeInterval] = [2 * 60, 10 * 60, 30 * 60]
     public static let availableBatteryThresholds = [5, 10, 20, 30, 50]
@@ -161,10 +161,15 @@ public final class ThreadStore: ObservableObject {
     public let releaseSleep: ReleaseSleepController
     private let databaseQueue = DispatchQueue(label: "com.leon.vigil.database")
     private var isPollInFlight = false
+    /// CLI callers waiting for a read that started after they asked.
+    private var refreshWaiters: [CheckedContinuation<Void, Never>] = []
+    private var pollAgainForWaiters = false
     private var isRunning = false
     private var pollTimer: DispatchSourceTimer?
     private var keepAwakeTimer: DispatchSourceTimer?
     private var uiRefreshTimer: AnyCancellable?
+    /// The 1 Hz relative-time tick republishes only while this is true (the panel or Settings is on screen).
+    public var showsRelativeTimes: () -> Bool = { true }
 
     private var existingSummariesMap: [String: ThreadSummary] = [:]
     private var lastGoodReadDate: Date?
@@ -177,7 +182,7 @@ public final class ThreadStore: ObservableObject {
     nonisolated(unsafe) private var powerStateObserver: NSObjectProtocol?
 
     public init(
-        database: T3Database = T3Database(),
+        database: T3Database = T3Database(recentWindow: T3Database.recentThreadWindow),
         powerAssertion: PowerAssertionController = PowerAssertionController(),
         batteryMonitor: BatteryMonitor = BatteryMonitor(),
         closedLid: ClosedLidController = ClosedLidController(),
@@ -228,6 +233,7 @@ public final class ThreadStore: ObservableObject {
 
     public func stop() {
         isRunning = false
+        resumeRefreshWaiters()
         pollTimer?.cancel()
         pollTimer = nil
         keepAwakeTimer?.cancel()
@@ -268,13 +274,32 @@ public final class ThreadStore: ObservableObject {
         performPoll()
     }
 
+    /// Returns once a T3 read that started after this call has been installed; at once when stopped.
+    public func refreshThreads() async {
+        guard isRunning else { return }
+        await withCheckedContinuation { continuation in
+            refreshWaiters.append(continuation)
+            if isPollInFlight { pollAgainForWaiters = true } else { performPoll() }
+        }
+    }
+
+    private func resumeRefreshWaiters() {
+        let waiters = refreshWaiters
+        refreshWaiters = []
+        pollAgainForWaiters = false
+        waiters.forEach { $0.resume() }
+    }
+
     private func startUiRefreshTimer() {
         // Ticks every second to update relative time display
         uiRefreshTimer = Timer.publish(every: 1.0, on: .main, in: .common)
             .autoconnect()
-            .sink { [weak self] _ in
-                self?.objectWillChange.send()
-            }
+            .sink { [weak self] _ in self?.relativeTimeTick() }
+    }
+
+    func relativeTimeTick() {
+        guard showsRelativeTimes() else { return }
+        objectWillChange.send()
     }
 
     private func startKeepAwakeTimer() {
@@ -382,7 +407,8 @@ public final class ThreadStore: ObservableObject {
             )
         )
         keepAwakeMemory = decision.memory
-        keepAwakeDecision = decision
+        // Republishing an unchanged decision every second re-ran the menu bar's thread rollup.
+        if keepAwakeDecision != decision { keepAwakeDecision = decision }
         if let expired {
             endedTimedHold = decision.hold ? expired : nil
         } else if let ended = endedTimedHold,
@@ -472,6 +498,12 @@ public final class ThreadStore: ObservableObject {
                 guard let self = self else { return }
                 self.handlePollResult(fetchResult, queryDuration: duration)
                 self.isPollInFlight = false
+                if self.pollAgainForWaiters, self.isRunning {
+                    self.pollAgainForWaiters = false
+                    self.performPoll()
+                } else {
+                    self.resumeRefreshWaiters()
+                }
             }
         }
     }

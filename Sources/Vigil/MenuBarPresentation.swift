@@ -174,6 +174,7 @@ public final class MenuBarPresenter {
             settings.$devinEnabled.map { _ in () }.eraseToAnyPublisher(),
             settings.$menuBarMode.map { _ in () }.eraseToAnyPublisher(),
             settings.$menuBarLimits.map { _ in () }.eraseToAnyPublisher(),
+            settings.$menuBarHideFullLimits.map { _ in () }.eraseToAnyPublisher(),
             settings.$menuBarShowUsage.map { _ in () }.eraseToAnyPublisher(),
             settings.$menuBarWindowNames.map { _ in () }.eraseToAnyPublisher(),
             settings.$menuBarLabels.map { _ in () }.eraseToAnyPublisher(),

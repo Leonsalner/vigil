@@ -109,6 +109,8 @@ struct KeepAwakePolicyTests {
 
         let genuinelyIdle = evaluate(threads: [thread("idle", state: .idle)])
         #expect(genuinelyIdle.release == .allIdle)
+        // A healthy read with no recent threads is idle, not missing data.
+        #expect(evaluate(threads: []).release == .allIdle)
 
         let stale = evaluate(
             threads: [thread("retained", state: .working, runtimeStatus: "running")],

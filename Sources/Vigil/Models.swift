@@ -335,14 +335,13 @@ public enum StateDeriver: Sendable {
         guard let string = string?.trimmingCharacters(in: .whitespacesAndNewlines), !string.isEmpty else {
             return nil
         }
-        let fWithFraction = ISO8601DateFormatter()
-        fWithFraction.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = fWithFraction.date(from: string) {
-            return date
-        }
-        let fStandard = ISO8601DateFormatter()
-        fStandard.formatOptions = [.withInternetDateTime]
-        return fStandard.date(from: string)
+        return parseInternetDate(string)
+    }
+
+    /// Runs once per date column per thread per poll; a formatter per call pegged a core.
+    static func parseInternetDate(_ string: String) -> Date? {
+        (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(string))
+            ?? (try? Date.ISO8601FormatStyle().parse(string))
     }
 
     public static func deriveState(from record: RawThreadRecord) -> ThreadState {

@@ -5,7 +5,7 @@
 A native macOS menu bar app for T3 Code agents and usage limits from Codex, Claude, Antigravity and Devin.
 Automatic keep awake, closed-lid protection, and a command line for your agents.
 
-[Download Vigil 1.2](https://github.com/Leonsalner/vigil/releases/tag/v1.2) · macOS 14+ · Intel + Apple silicon · [MIT](LICENSE)
+[Download Vigil 1.3](https://github.com/Leonsalner/vigil/releases/tag/v1.3) · macOS 14+ · Intel + Apple silicon · [MIT](LICENSE)
 
 ![Vigil panel showing agent activity and usage limits](docs/images/panel.png)
 
@@ -17,17 +17,17 @@ Automatic keep awake, closed-lid protection, and a command line for your agents.
 - **Keep the work running.** Automatic keep awake, manual holds, editable duration and clock-time holds, and battery protection. Optional sleep can follow work or a timed hold.
 - **Close the lid.** One-time administrator-approved setup enables closed-lid protection.
 - **See your limits.** Up to two Codex and two Claude accounts, reset times, pace forecasts and banked Codex resets. Optionally add Antigravity's Gemini limits and Devin's weekly limit. An experimental learned outlook appears only after it beats the simple forecasts on enough earlier windows.
-- **Make it yours.** Choose menu bar readouts, account and limit labels, notifications and a keyboard shortcut.
+- **Make it yours.** Choose menu bar readouts, account and limit labels, notifications and a keyboard shortcut. Hide full limits until they reset. Search Settings with `/`.
 
 ![Vigil menu bar showing Codex, Claude, Gemini and Devin usage](docs/images/menu-bar.png)
 
 ## Install
 
-1. Download `Vigil-1.2.dmg` from [Releases](https://github.com/Leonsalner/vigil/releases/tag/v1.2) and open the disk image.
+1. Download `Vigil-1.3.dmg` from [Releases](https://github.com/Leonsalner/vigil/releases/tag/v1.3) and open the disk image.
 2. Drag **Vigil.app** to **Applications**, then eject the disk image.
 3. Right-click the app and choose **Open**. Follow the setup assistant to select your accounts.
 
-Vigil 1.2 is ad-hoc signed and **not notarized**. If macOS still blocks it, after checking that you trust this download, remove its quarantine flag:
+Vigil 1.3 is ad-hoc signed and **not notarized**. If macOS still blocks it, after checking that you trust this download, remove its quarantine flag:
 
 ```sh
 xattr -dr com.apple.quarantine /Applications/Vigil.app
@@ -39,7 +39,7 @@ The download includes native Intel and Apple silicon binaries. To build from sou
 ./scripts/package.sh
 ```
 
-This produces a universal `dist/Vigil.app` and `dist/Vigil-1.2.dmg`. No third-party Swift packages are required.
+This produces a universal `dist/Vigil.app` and `dist/Vigil-1.3.dmg`. No third-party Swift packages are required.
 
 ## Command line
 
@@ -87,7 +87,7 @@ This release was built with `swift build` and checked with `./scripts/test.sh`.
 
 Live-account checks are opt-in. Some tests use wall-clock timing and can fail under heavy load.
 
-[Release notes](docs/release-notes-1.2.md) · [Artwork and attribution](Artwork/Providers/README.md)
+[Release notes](docs/release-notes-1.3.md) · [Artwork and attribution](Artwork/Providers/README.md)
 
 ## Future
 

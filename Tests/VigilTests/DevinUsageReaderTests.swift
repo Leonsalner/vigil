@@ -237,9 +237,20 @@ struct DevinUsageReaderTests {
         #expect(try await outcome(of: envelope(payload: "\"\(valid.prefix(8)) \(valid.dropFirst(8))\"")) == .failed(.unrecognized))
     }
 
-    @Test("An absent weekly remaining is not reported, never zero")
+    @Test("An absent weekly remaining with a reset is used up (zero is omitted on the wire)")
+    func weeklyRemainingOmittedAtZero() async throws {
+        let reset = fetched + 3 * 86_400
+        let data = rawPayload(payload(planStatus(remaining: nil, reset: reset)))
+        #expect(DevinUsageReader.parse(data) == .weekly(fetchedAtSecs: fetched, remaining: 0, resetsAtSecs: reset))
+        let result = reading(try await outcome(of: data))
+        #expect(result?.weekly?.usedPercent == 100)
+        #expect(result?.weekly?.resetsAt == Date(timeIntervalSince1970: TimeInterval(reset)))
+        #expect(result?.weeklyReported == true)
+    }
+
+    @Test("An absent weekly remaining with no reset is not reported, never zero")
     func weeklyNotReported() async throws {
-        let data = rawPayload(payload(planStatus(remaining: nil)))
+        let data = rawPayload(payload(planStatus(remaining: nil, reset: nil)))
         #expect(DevinUsageReader.parse(data) == .weeklyNotReported(fetchedAtSecs: fetched))
         let result = reading(try await outcome(of: data))
         #expect(result?.fetchedAt == Date(timeIntervalSince1970: TimeInterval(fetched)))
@@ -345,7 +356,7 @@ struct DevinUsageReaderTests {
         let result = try await outcome(of: rawPayload(payload(planStatus(extra: Proto.text(5, "user@example.com")), extra: extra)))
         let value = try #require(reading(result))
         #expect(value.weekly?.usedPercent == 13)
-        let notReported = try #require(reading(try await outcome(of: rawPayload(payload(planStatus(remaining: nil))))))
+        let notReported = try #require(reading(try await outcome(of: rawPayload(payload(planStatus(remaining: nil, reset: nil))))))
         let failure = try await outcome(of: envelope(version: "2"))
 
         let values: [Any] = [value, notReported, DevinUsageError.unrecognized, DevinUsageError.weeklyNotReported, DevinUsageError.unreadable]

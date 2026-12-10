@@ -159,7 +159,7 @@ struct SettingsStoreTests {
             settings.batteryThreshold = 5
             settings.usageCadence = 15 * 60
             settings.lowBatteryMode = .onBattery
-            settings.lowBatteryPollInterval = 30
+            settings.lowBatteryPollInterval = 10
             settings.lowBatteryUsageCadence = 3_600
             settings.lowBatteryGraceCap = 300
             #expect(threads.pollInterval == 5)
@@ -174,7 +174,7 @@ struct SettingsStoreTests {
         #expect(reloaded.batteryThreshold == 5)
         #expect(reloaded.usageCadence == 900)
         #expect(reloaded.lowBatteryMode == .onBattery)
-        #expect(reloaded.lowBatteryCustom == LowBatteryCustom(pollInterval: 30, usageCadence: 3_600, graceCap: 300))
+        #expect(reloaded.lowBatteryCustom == LowBatteryCustom(pollInterval: 10, usageCadence: 3_600, graceCap: 300))
         #expect(storage.values[SettingsStore.Key.lowBatteryMode] as? String == "onBattery")
         #expect(threads.afterAgentsStop == 900 && threads.unknownRetry == 1_800 && threads.batteryThreshold == 5)
         #expect(threads.lowBatteryMode == .onBattery && threads.lowBatteryGraceCap == 300)
@@ -198,7 +198,7 @@ struct SettingsStoreTests {
         let (threads, codex, claude) = stores()
         defer { threads.stop() }
         let settings = SettingsStore(storage: storage, threadStore: threads, codexStore: codex, claudeStore: claude)
-        #expect(settings.pollInterval == 2)
+        #expect(settings.pollInterval == 10)
         #expect(settings.afterAgentsStop == 300)
         #expect(settings.unknownRetry == 600)
         #expect(settings.batteryThreshold == 20)
@@ -800,6 +800,7 @@ struct SettingsStoreTests {
         let (threads, codex, claude) = stores(battery: battery)
         defer { threads.stop() }
         threads.batteryMonitor.refresh()
+        threads.pollInterval = 2
         var pollWrites: [TimeInterval] = []
         let subscription = threads.$pollInterval.dropFirst().sink { pollWrites.append($0) }
         defer { subscription.cancel() }
@@ -807,20 +808,20 @@ struct SettingsStoreTests {
         // Initialization: Below 30% is active at 25% on battery.
         let settings = SettingsStore(storage: MemoryStorage.upgraded(), threadStore: threads, codexStore: codex, claudeStore: claude)
         #expect(threads.lowBatteryActive)
-        #expect(threads.pollInterval == 10)
+        #expect(threads.pollInterval == 30)
         #expect(codex.cadence == 900 && claude.cadence == 900)
         #expect(threads.keepAwakeSettings.graceCap == 60)
 
         // Normal edit slower than Custom wins; a faster one does not speed things up.
         settings.pollInterval = 5
-        #expect(threads.pollInterval == 10)
+        #expect(threads.pollInterval == 30)
         settings.usageCadence = 1_800
         #expect(codex.cadence == 1_800 && claude.cadence == 1_800)
         settings.usageCadence = 300
 
         // Custom edits.
-        settings.lowBatteryPollInterval = 30
-        #expect(threads.pollInterval == 30)
+        settings.lowBatteryPollInterval = 60
+        #expect(threads.pollInterval == 60)
         settings.lowBatteryUsageCadence = 3_600
         #expect(codex.cadence == 3_600 && claude.cadence == 3_600)
 
@@ -833,7 +834,7 @@ struct SettingsStoreTests {
 
         // Active-state flips from the battery reading.
         settings.lowBatteryMode = .onBattery
-        #expect(threads.pollInterval == 30)
+        #expect(threads.pollInterval == 60)
         battery.reading = BatteryReading(percent: 25, isOnBatteryPower: false)
         threads.batteryMonitor.refresh()
         threads.evaluateKeepAwake()
@@ -844,7 +845,7 @@ struct SettingsStoreTests {
         threads.batteryMonitor.refresh()
         threads.evaluateKeepAwake()
         #expect(threads.lowBatteryActive)
-        #expect(threads.pollInterval == 30)
+        #expect(threads.pollInterval == 60)
 
         // An unchanged effective value causes no write.
         let before = pollWrites.count
@@ -852,14 +853,14 @@ struct SettingsStoreTests {
         threads.evaluateKeepAwake()
         settings.lowBatteryUsageCadence = 1_800
         #expect(pollWrites.count == before)
-        #expect(pollWrites == [10, 30, 5, 30, 5, 30])
+        #expect(pollWrites == [30, 60, 5, 60, 5, 60])
 
         // Restore Defaults keeps the mode.
         settings.restoreLowBatteryDetailDefaults()
         #expect(settings.lowBatteryMode == .onBattery)
         #expect(settings.lowBatteryCustom == LowBatteryCustom.defaults)
         #expect(threads.lowBatteryActive)
-        #expect(threads.pollInterval == 10)
+        #expect(threads.pollInterval == 30)
         #expect(codex.cadence == 900 && claude.cadence == 900)
     }
 
@@ -946,6 +947,7 @@ struct SettingsStoreTests {
         let (threads, codex, claude) = stores()
         defer { threads.stop() }
         let settings = SettingsStore(storage: storage, threadStore: threads, codexStore: codex, claudeStore: claude)
+        #expect(settings.menuBarHideFullLimits == false)
         #expect(settings.menuBarMode == .both)
         #expect(settings.menuBarLimits == MenuBarLimit.defaultSelection)
         #expect(settings.menuBarShowUsage == .always)
@@ -955,6 +957,17 @@ struct SettingsStoreTests {
         for key in ["menuBarMode", "menuBarUsageItems", "menuBarLimits", "menuBarShowUsage", "menuBarLabels", "menuBarWaitingCount"] {
             #expect(storage.values[key] == nil)
         }
+    }
+
+    @Test("Hide full limits persists")
+    func hideFullLimitsRoundTrip() {
+        let storage = MemoryStorage.upgraded()
+        let (threads, codex, claude) = stores()
+        defer { threads.stop() }
+        let settings = SettingsStore(storage: storage, threadStore: threads, codexStore: codex, claudeStore: claude)
+        #expect(!settings.menuBarHideFullLimits)
+        settings.menuBarHideFullLimits = true
+        #expect(SettingsStore(storage: storage, threadStore: threads, codexStore: codex, claudeStore: claude).menuBarHideFullLimits)
     }
 
     @Test("Every readout option round-trips through reconstructed stores")

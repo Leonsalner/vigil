@@ -203,6 +203,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         host.sizingOptions = []
         pop.contentViewController = host
         self.popover = pop
+        store.showsRelativeTimes = { [weak self] in
+            guard let self else { return false }
+            return self.popover.isShown || self.settingsWindow?.window?.isVisible == true
+        }
         PopoverFrameLog.install { [weak pop] in pop?.contentViewController?.view.window }
     }
 

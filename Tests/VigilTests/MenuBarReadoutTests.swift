@@ -55,6 +55,24 @@ private func resolve(_ input: MenuBarInput) -> MenuBarPresentation { MenuBarRead
 
 @Suite("Menu bar readout")
 struct MenuBarReadoutTests {
+    @Test("Full limits hide until reset, and highest chooses a remaining window")
+    func hideFullLimits() {
+        var value = input(codex: account(.codex, fiveHour: 100, weekly: 80, reset: now.addingTimeInterval(60)),
+                          items: ["codexFiveHour"], mode: .usage)
+        #expect(resolve(value).slots.count == 1)
+        value.preferences.hideFullLimits = true
+        #expect(resolve(value).slots.isEmpty && resolve(value).showsStatus)
+        value.now = now.addingTimeInterval(60)
+        #expect(resolve(value).slots.count == 1)
+        value.now = now
+        value.preferences.limits = [MenuBarLimit(.codex, .highest): nil]
+        #expect(resolve(value).slots.first?.percent == 80)
+        value.codex.windows[0].window = window(99, reset: now.addingTimeInterval(60))
+        #expect(resolve(value).slots.first?.percent == 99)
+        value.codex.windows[0].window = window(100)
+        #expect(resolve(value).slots.first?.percent == 100)
+    }
+
     // MARK: Glyph and count
 
     @Test("Four glyphs; waiting badge only when healthy waiting, 2+ and enabled")

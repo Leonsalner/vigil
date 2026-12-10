@@ -40,19 +40,47 @@ struct SettingsView: View {
     /// Settings › General › Run Setup… (SU1).
     var runSetup: () -> Void = {}
     @State private var showsLowBatteryOptions = false
+    @Environment(SettingsSearch.self) private var search: SettingsSearch?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        Form {
-            switch pane {
-            case .general: general
-            case .menuBar: menuBar
-            case .keepAwake: keepAwake
-            case .accounts: accounts
-            case .notifications: NotificationSettings(settings: settings, access: notificationAccess)
+        VStack(spacing: 0) {
+            if let search, search.isExpanded {
+                SettingsSearchBar(search: search)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            }
+            content
+        }
+        .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: search?.isExpanded)
+        .sheet(isPresented: $showsLowBatteryOptions) { LowBatteryOptions(settings: settings) }
+    }
+
+    private var content: some View {
+        ScrollViewReader { proxy in
+            Group {
+                if let search, search.isSearching {
+                    SettingsSearchResults(search: search)
+                } else {
+                    Form {
+                        switch pane {
+                        case .general: general
+                        case .menuBar: menuBar
+                        case .keepAwake: keepAwake
+                        case .accounts: accounts
+                        case .notifications: NotificationSettings(settings: settings, access: notificationAccess)
+                        }
+                    }
+                    .formStyle(.grouped)
+                    .task(id: search?.pendingJump?.token) {
+                        guard let search, let pending = search.pendingJump, pending.entry.pane == pane else { return }
+                        do { try await Task.sleep(for: search.jumpDelay) } catch { return }
+                        guard let jump = search.takePendingJump(for: pane, token: pending.token),
+                              let anchor = jump.entry.anchor else { return }
+                        withAnimation(reduceMotion ? nil : .smooth) { proxy.scrollTo(anchor, anchor: .center) }
+                    }
+                }
             }
         }
-        .formStyle(.grouped)
-        .sheet(isPresented: $showsLowBatteryOptions) { LowBatteryOptions(settings: settings) }
     }
 
     private func picker<T: Hashable>(_ title: String, _ values: [T], _ selection: Binding<T>,
@@ -78,6 +106,7 @@ struct SettingsView: View {
                         .accessibilityLabel("Clear keyboard shortcut")
                 }
             }
+            .settingsAnchor("panelShortcut")
             if let hint = shortcut.recordingHint {
                 Label(hint, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
             }
@@ -91,7 +120,9 @@ struct SettingsView: View {
         }
         Section {
             picker("Check agents every", ThreadStore.availableIntervals, $settings.pollInterval, label: MenuLabels.seconds)
+                .settingsAnchor("pollInterval")
             picker("Refresh usage every", SettingsStore.availableUsageCadences, $settings.usageCadence, label: MenuLabels.minutes)
+                .settingsAnchor("usageCadence")
         } header: {
             Text("Checking")
         } footer: {
@@ -99,9 +130,11 @@ struct SettingsView: View {
         }
         Section {
             Toggle("Keep usage history", isOn: $settings.keepUsageHistory)
+                .settingsAnchor("keepUsageHistory")
             LabeledContent("Saved history") {
                 Button("Delete History…") { DeleteHistoryConfirmation.present { settings.deleteUsageHistory() } }
             }
+            .settingsAnchor("deleteHistory")
         } header: {
             Text("Usage History")
         } footer: {
@@ -109,6 +142,7 @@ struct SettingsView: View {
         }
         Section {
             CommandLineToolSettings()
+                .settingsAnchor("commandLineTool")
         } header: {
             Text("Command-line tool")
         } footer: {
@@ -116,12 +150,15 @@ struct SettingsView: View {
         }
         Section {
             LaunchAtLoginRow()
+                .settingsAnchor("launchAtLogin")
             CrashRelaunchRow()
+                .settingsAnchor("crashRelaunch")
         }
         Section {
             LabeledContent("Setup Assistant") {
                 Button("Run Setup…") { runSetup() }
             }
+            .settingsAnchor("runSetup")
         } footer: {
             Text("Walks through accounts, the command-line tool, closed lid and notifications again.").settingsFooter()
         }
@@ -130,7 +167,9 @@ struct SettingsView: View {
     @ViewBuilder private var keepAwake: some View {
         Section {
             picker("Stay awake after agents stop", ThreadStore.availableAfterAgentsStop, $settings.afterAgentsStop, label: MenuLabels.minutes)
+                .settingsAnchor("afterAgentsStop")
             picker("If tracking is lost, stay awake", ThreadStore.availableUnknownRetry, $settings.unknownRetry, label: MenuLabels.minutes)
+                .settingsAnchor("unknownRetry")
         } header: {
             Text("After Agents Stop")
         } footer: {
@@ -139,10 +178,14 @@ struct SettingsView: View {
         HoldPresetsSection(settings: settings)
         Section {
             Toggle("Put the Mac to sleep when agents finish", isOn: $settings.sleepWhenAgentsFinish)
+                .settingsAnchor("sleepWhenAgentsFinish")
             Toggle("Put the Mac to sleep when a timed hold ends", isOn: $settings.sleepWhenHoldEnds)
+                .settingsAnchor("sleepWhenHoldEnds")
             Toggle("Sleep when Vigil lets go with the lid closed", isOn: $settings.sleepOnLidClosedRelease)
                 .disabled(!settings.closedLidProtection)
+                .settingsAnchor("sleepOnLidClosedRelease")
             Toggle("Let agents put the Mac to sleep", isOn: $settings.agentSleep)
+                .settingsAnchor("agentSleep")
         } header: {
             Text("Sleep")
         } footer: {
@@ -150,7 +193,9 @@ struct SettingsView: View {
         }
         Section {
             picker("Let the Mac sleep below", ThreadStore.availableBatteryThresholds, $settings.batteryThreshold, label: MenuLabels.percent)
+                .settingsAnchor("batteryThreshold")
             Toggle("Also pause keep-awake I started", isOn: $settings.manualHoldsHonorCutoff)
+                .settingsAnchor("manualHoldsHonorCutoff")
             LabeledContent("Low battery mode") {
                 HStack {
                     Picker("Low battery mode", selection: $settings.lowBatteryMode) {
@@ -161,6 +206,7 @@ struct SettingsView: View {
                         .disabled(settings.lowBatteryMode == .off)
                 }
             }
+            .settingsAnchor("lowBatteryMode")
         } header: {
             Text("On Battery")
         } footer: {
@@ -185,16 +231,23 @@ struct SettingsView: View {
         }
         Section {
             picker("Menu bar shows", MenuBarMode.allCases, $settings.menuBarMode, label: \.label)
+                .settingsAnchor("menuBarMode")
             picker("Count agents that need you", MenuBarWaitingCount.allCases, $settings.menuBarWaitingCount, label: \.label)
                 .disabled(settings.menuBarMode == .usage)
+                .settingsAnchor("menuBarWaitingCount")
         } footer: {
             Text("Both shows agent status while agents work, or when Vigil can’t tell.").settingsFooter()
         }
         Section {
             picker("Show usage", MenuBarShowUsage.allCases, $settings.menuBarShowUsage, label: \.label)
+                .settingsAnchor("menuBarShowUsage")
+            Toggle("Hide full limits", isOn: $settings.menuBarHideFullLimits)
+                .help("Limits at 100% leave the menu bar until they reset.")
+                .settingsAnchor("menuBarHideFullLimits")
             MenuBarLimitList(settings: settings, claude: settings.claudeStore, claude2: settings.claude2Store, antigravity: settings.antigravityStore)
             picker("Also show others", MenuBarHighestAlso.allCases, $settings.menuBarHighestAlso, label: \.label)
                 .disabled(!settings.menuBarLimits.keys.contains { $0.kind == .highest })
+                .settingsAnchor("menuBarHighestAlso")
         } header: {
             Text("Usage Limits")
         } footer: {
@@ -203,9 +256,12 @@ struct SettingsView: View {
         MenuBarMarkersSection(settings: settings, antigravity: settings.antigravityStore)
         Section {
             picker("Limit names", MenuBarWindowNames.allCases, $settings.menuBarWindowNames, label: \.label)
+                .settingsAnchor("windowNames")
             picker("Account labels", MenuBarLabelStyle.allCases, $settings.menuBarLabels, label: \.label)
+                .settingsAnchor("accountLabels")
             picker("Badge position", MenuBarCodexMarker.allCases, $settings.menuBarCodexMarker, label: \.label)
                 .disabled(settings.menuBarLabels == .plainText)
+                .settingsAnchor("badgePosition")
             ForEach(AccountRef.allCases, id: \.self) { account in
                 LabeledContent("\(account.title) badge") {
                     AccountBadgePicker(settings: settings, account: account, accessibility: "\(account.title) badge")
@@ -254,10 +310,13 @@ struct MenuBarMarkersSection: View {
             Picker("Show markers on", selection: $settings.menuBarMarkerScope) {
                 ForEach(MenuBarMarkerScope.allCases, id: \.self) { Text($0.label).tag($0) }
             }
+            .settingsAnchor("markerScope")
             Toggle("Show 5-hour marker", isOn: $settings.menuBarFiveHourMarker)
                 .disabled(!Self.canUseMarker(.fiveHour, limits: limits, antigravityBuckets: buckets))
+                .settingsAnchor("fiveHourMarker")
             Toggle("Show weekly marker", isOn: $settings.menuBarWeeklyMarker)
                 .disabled(!Self.canUseMarker(.weekly, limits: limits, antigravityBuckets: buckets))
+                .settingsAnchor("weeklyMarker")
             if settings.menuBarFiveHourMarker || settings.menuBarWeeklyMarker {
                 Picker("Marker position", selection: $settings.menuBarMarkerPosition) {
                     ForEach(MenuBarMarkerPosition.allCases, id: \.self) { Text($0.label).tag($0) }
@@ -277,16 +336,21 @@ struct AccountsTab: View {
     var body: some View {
         Section(MenuBarProvider.codex.displayName) {
             PrimaryCodexAccount(settings: settings, store: settings.codexStore)
+                .settingsAnchor("codexAccounts")
             SecondCodexAccountSection(settings: settings, store: settings.codexStore)
             Toggle("Let the command line use banked resets without asking", isOn: $settings.cliResetWithoutAsking)
                 .help("Allows vigil reset --force to spend a banked reset without a prompt.")
+                .settingsAnchor("cliResetWithoutAsking")
         }
         Section(MenuBarProvider.claude.displayName) {
             PrimaryClaudeAccount(settings: settings, store: settings.claudeStore)
+                .settingsAnchor("claudeAccounts")
             SecondClaudeAccountSection(settings: settings, store: settings.claude2Store, first: settings.claudeStore)
         }
         AntigravityAccountSection(settings: settings, store: settings.antigravityStore)
+            .settingsAnchor("antigravityAccount")
         DevinAccountSection(settings: settings, store: settings.devinStore)
+            .settingsAnchor("devinAccount")
     }
 }
 
@@ -827,6 +891,7 @@ struct NotificationSettings: View {
     var body: some View {
         Section {
             Toggle("Allow notifications", isOn: $settings.notificationsEnabled)
+                .settingsAnchor("allowNotifications")
         } footer: {
             Text("Also hides the agent sleep countdown notification.").settingsFooter()
         }
@@ -853,6 +918,7 @@ struct NotificationSettings: View {
                 }
                 Section {
                     Toggle(NotificationKind.needsYou.title, isOn: $settings.notifyNeedsYou)
+                        .settingsAnchor("notifyNeedsYou")
                 } header: {
                     Text("Agents")
                 } footer: {
@@ -860,14 +926,19 @@ struct NotificationSettings: View {
                 }
                 Section {
                     Toggle(NotificationKind.usageHigh.title, isOn: $settings.notifyUsageHigh)
+                        .settingsAnchor("notifyUsageHigh")
                     Picker("High at", selection: $settings.notifyUsageThreshold) {
                         ForEach(NotificationPrefs.availableThresholds, id: \.self) { Text(MenuLabels.percent($0)).tag($0) }
                     }
                     .disabled(!settings.notifyUsageHigh)
+                    .settingsAnchor("notifyUsageThreshold")
                     Toggle(NotificationKind.usageReset.title, isOn: $settings.notifyUsageReset)
+                        .settingsAnchor("notifyUsageReset")
                     Toggle(NotificationKind.resetExpiry.title, isOn: $settings.notifyResetExpiry)
+                        .settingsAnchor("notifyResetExpiry")
                     Toggle(NotificationKind.providerIncident.title, isOn: $settings.notifyProviderIncident)
                         .help("When OpenAI or Anthropic report Codex or Claude degraded or down, and when it recovers. Antigravity and Devin aren’t covered.")
+                        .settingsAnchor("notifyProviderIncident")
                 } header: {
                     Text("Usage")
                 } footer: {
@@ -875,7 +946,9 @@ struct NotificationSettings: View {
                 }
                 Section("Keep Awake") {
                     Toggle("5 minutes before a timed hold ends", isOn: $settings.notifyHoldEnding)
+                        .settingsAnchor("notifyHoldEnding")
                     Toggle("When a timed hold ends but agents keep the Mac awake", isOn: $settings.notifyHoldEndedAwake)
+                        .settingsAnchor("notifyHoldEndedAwake")
                 }
             }
         }
@@ -1044,6 +1117,7 @@ struct HoldPresetsSection: View {
                 .disabled(choice.map(settings.canAdd(holdPreset:)) != true)
                 .accessibilityLabel("Add to the keep-awake menu")
             }
+            .settingsAnchor("holdPresets")
         } header: {
             Text("Keep-Awake Menu")
         } footer: {
@@ -1272,6 +1346,7 @@ private struct ClosedLidSettings: View {
     var body: some View {
         Section {
             Toggle("Keep awake with the lid closed", isOn: $settings.closedLidProtection)
+                .settingsAnchor("closedLid")
             ClosedLidSetupRow(settings: settings, controller: controller)
         } header: {
             Text("Closed Lid")
@@ -1371,6 +1446,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private var keyMonitor: Any?
     private var recordingSubscription: AnyCancellable?
     private let tabs = SettingsTabViewController()
+    let search = SettingsSearch()
 
     init(settings: SettingsStore, shortcut: PanelShortcutController, notificationAccess: NotificationAccess,
          runSetup: @escaping () -> Void = {},
@@ -1385,11 +1461,24 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         super.init(window: window)
         window.isReleasedWhenClosed = false
         window.delegate = self
+        search.selectPane = { [weak self] pane in self?.select(pane) }
+        window.onSlash = { [weak self] in self?.search.open() }
+        let accessory = NSTitlebarAccessoryViewController()
+        accessory.layoutAttribute = .right
+        let searchView = NSHostingView(rootView: SettingsSearchButton(search: search))
+        searchView.frame = NSRect(x: 0, y: 0, width: 44, height: 40)
+        accessory.view = searchView
+        window.addTitlebarAccessoryViewController(accessory)
+        window.searchHitView = searchView
+        window.onSearchClick = { [weak self] in
+            guard let search = self?.search else { return }
+            search.isExpanded ? search.collapse() : search.open()
+        }
         for pane in SettingsPane.allCases {
             let host = NSHostingController(rootView: SettingsView(
                 settings: settings, shortcut: shortcut, notificationAccess: notificationAccess,
                 recordShortcut: { [weak self] in self?.beginRecording() }, pane: pane, runSetup: runSetup
-            ))
+            ).environment(search))
             host.sizingOptions = []
             host.title = pane.rawValue
             host.preferredContentSize = pane.size
@@ -1484,6 +1573,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        search.collapse()
         window?.makeFirstResponder(nil)
         cancelRecording()
         setPolicy(.accessory)
@@ -1505,7 +1595,6 @@ final class SettingsTabViewController: NSTabViewController {
     static func animates(windowVisible: Bool, reduceMotion: Bool) -> Bool { windowVisible && !reduceMotion }
 
     var willSelect: () -> Void = {}
-
     override init(nibName: NSNib.Name?, bundle: Bundle?) {
         super.init(nibName: nibName, bundle: bundle)
         tabStyle = .toolbar
@@ -1577,6 +1666,29 @@ final class SettingsTabViewController: NSTabViewController {
 }
 
 private final class SettingsWindow: NSWindow {
+    /// "/" with no text field focused opens Settings search.
+    var onSlash: () -> Void = {}
+    /// The titlebar can claim clicks on the search accessory, so the window routes them itself.
+    weak var searchHitView: NSView?
+    var onSearchClick: () -> Void = {}
+
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .leftMouseDown, let view = searchHitView, view.window === self,
+           view.bounds.contains(view.convert(event.locationInWindow, from: nil)) {
+            onSearchClick()
+            return
+        }
+        super.sendEvent(event)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if event.characters == "/", event.modifierFlags.intersection([.command, .control, .option]).isEmpty {
+            onSlash()
+        } else {
+            super.keyDown(with: event)
+        }
+    }
+
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         guard !ModalAlertState.isRunning, NSApp.modalWindow == nil,
               event.modifierFlags.intersection([.command, .option, .control, .shift]) == .command else {

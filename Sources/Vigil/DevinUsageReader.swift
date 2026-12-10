@@ -240,7 +240,10 @@ public actor DevinUsageReader {
         }
         guard inner, isValid else { return .unrecognized }
         if let reset, !(fetched < reset && reset <= fetched + 7 * 86_400 + 3_600) { return .unrecognized }
-        guard let remaining else { return .weeklyNotReported(fetchedAtSecs: fetched) }
+        // Inferred, not documented: a zero field 15 seems omitted (99% used, then no 15 with the same reset).
+        guard let remaining else {
+            return reset.map { .weekly(fetchedAtSecs: fetched, remaining: 0, resetsAtSecs: $0) } ?? .weeklyNotReported(fetchedAtSecs: fetched)
+        }
         return .weekly(fetchedAtSecs: fetched, remaining: remaining, resetsAtSecs: reset)
     }
 

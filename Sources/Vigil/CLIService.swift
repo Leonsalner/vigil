@@ -60,6 +60,11 @@ public final class CLIService {
     }
 
     public func respond(_ request: CLIRequest) async -> CLIResponse {
+        // Agent state comes from a fresh T3 read, not the last poll (up to 30 s old).
+        if let threads, request.command == .status
+            || (request.command == .sleep && [.now, .whenDone].contains(request.sleep) && threads.agentSleepEnabled) {
+            await threads.refreshThreads()
+        }
         guard request.command == .reset else { return handle(request) }
         guard let name = request.account else { return CLIResponse(error: "Name one Codex account") }
         if ["claude", "claude1", "claude2"].contains(name) { return CLIResponse(error: "Claude has no banked resets") }

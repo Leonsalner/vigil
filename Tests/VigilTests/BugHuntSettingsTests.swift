@@ -105,7 +105,7 @@ struct BugHuntSettingsTests {
             #expect(r.settings.menuBarLimits == [MenuBarLimit(.codex, .window(.weekly)): nil])
             #expect(r.settings.nicknames == [.codex: "Work"])
             #expect(r.settings.menuBarAccountBadges == [.codex: .text("é1")])
-            #expect(r.settings.usageCadence == 300 && r.settings.pollInterval == 2)
+            #expect(r.settings.usageCadence == 300 && r.settings.pollInterval == 10)
             #expect(r.settings.notifyUsageThreshold == 90 && r.settings.notifyProviderIncident)
             #expect(defaults.integer(forKey: "notifyUsageThreshold") == 75)
             #expect(defaults.string(forKey: "notifyProviderIncident") == "future")

@@ -42,7 +42,7 @@ public struct LowBatteryCustom: Equatable, Sendable {
     public static let availablePollIntervals: [TimeInterval] = [5, 10, 30, 60]
     public static let availableUsageCadences: [TimeInterval] = [5 * 60, 15 * 60, 30 * 60, 60 * 60]
     public static let availableGraceCaps: [TimeInterval] = [60, 2 * 60, 5 * 60]
-    public static let defaults = LowBatteryCustom(pollInterval: 10, usageCadence: 15 * 60, graceCap: 60)
+    public static let defaults = LowBatteryCustom(pollInterval: 30, usageCadence: 15 * 60, graceCap: 60)
 
     public var pollInterval: TimeInterval
     public var usageCadence: TimeInterval

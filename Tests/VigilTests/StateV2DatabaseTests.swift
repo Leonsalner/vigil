@@ -857,3 +857,118 @@ struct BackgroundRosterTests {
 private extension Optional where Wrapped == Bool {
     var isTrue: Bool { self == true }
 }
+
+// MARK: - Recent read window (CPU spin, 2026-12-10)
+
+@Suite("T3 statev2 recent read window")
+struct StateV2RecentWindowTests {
+    static func lineage(_ parent: String) -> String {
+        #"{"lineage":{"parentThreadId":"\#(parent)","relationshipToParent":"subagent"}}"#
+    }
+
+    @Test("Only threads updated within the window or with a live signal are read, with their ancestors")
+    func recentOrLiveWithAncestors() throws {
+        let fixture = try StateV2Fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.directory) }
+        try fixture.addSubagents([("sub-parent", "sub-child", "running"), ("done-parent", "done-child", "completed")])
+        try fixture.execute("""
+        ALTER TABLE orchestration_v2_projection_provider_threads ADD COLUMN payload_json TEXT NOT NULL DEFAULT '{}';
+        INSERT INTO orchestration_v2_projection_threads (thread_id, title, updated_at, deleted_at, payload_json) VALUES
+          ('recent-idle', 'Recent idle', '2026-10-25T08:00:00.000Z', NULL, '{}'),
+          ('old-idle', 'Old idle', '2026-10-01T08:00:00.000Z', NULL, '{}'),
+          ('recent-deleted', 'Recent deleted', '2026-10-25T08:00:00.000Z', '2026-10-25T09:00:00.000Z', '{}'),
+          ('old-running', 'Old running', '2026-10-01T08:00:00.000Z', NULL, '{}'),
+          ('old-approval', 'Old approval', '2026-10-01T08:00:00.000Z', NULL, '{}'),
+          ('old-plan', 'Old plan', '2026-10-01T08:00:00.000Z', NULL, '{}'),
+          ('old-unknown', 'Old unknown', '2026-10-01T08:00:00.000Z', NULL, '{}'),
+          ('grandparent', 'Snoozed grandparent', '2026-10-01T08:00:00.000Z', NULL,
+           '{"snoozedUntil":"2026-11-30T00:00:00.000Z"}'),
+          ('mid', 'Mid', '2026-10-01T08:00:00.000Z', NULL, '\(Self.lineage("grandparent"))'),
+          ('leaf', 'Leaf', '2026-10-01T08:00:00.000Z', NULL, '\(Self.lineage("mid"))'),
+          ('old-kid', 'Old finished kid', '2026-10-01T08:00:00.000Z', NULL, '\(Self.lineage("old-running"))'),
+          ('sub-parent', 'Sub parent', '2026-10-01T08:00:00.000Z', NULL, '{}'),
+          ('sub-child', 'Sub child', '2026-10-01T08:00:00.000Z', NULL, '{}'),
+          ('done-parent', 'Done parent', '2026-10-01T08:00:00.000Z', NULL, '{}'),
+          ('done-child', 'Done child', '2026-10-01T08:00:00.000Z', NULL, '{}'),
+          ('bg', 'Background', '2026-10-01T08:00:00.000Z', NULL, '{}');
+        INSERT INTO orchestration_v2_projection_provider_sessions VALUES ('session', 'old-running', 'ready');
+        INSERT INTO orchestration_v2_projection_provider_threads (provider_thread_id, thread_id, provider_session_id, status, payload_json) VALUES
+          ('p-run', 'old-running', 'session', 'active', '{}'),
+          ('p-leaf', 'leaf', 'session', 'active', '{}'),
+          ('p-bg', 'bg', 'session', 'idle', '{"pendingBackgroundTasks":[{"taskId":"t","kind":"command"}]}');
+        INSERT INTO orchestration_v2_projection_provider_turns VALUES
+          ('turn-run', 'old-running', 'p-run', 1, 'running', '2026-10-01T08:00:00.000Z', NULL),
+          ('turn-leaf', 'leaf', 'p-leaf', 1, 'running', '2026-10-01T08:00:00.000Z', NULL),
+          ('turn-unknown', 'old-unknown', 'p-unknown', 1, 'future', NULL, NULL);
+        INSERT INTO orchestration_v2_projection_runtime_requests VALUES ('r', 'old-approval', 'command', 'pending', NULL);
+        INSERT INTO orchestration_v2_projection_plans VALUES ('plan', 'old-plan', 'proposed_plan', 'active');
+        """)
+        let now = try Date("2026-10-25T12:00:00Z", strategy: .iso8601)
+        let reader = T3Database(databasePath: fixture.path, recentWindow: 24 * 60 * 60, now: { now })
+        defer { reader.close() }
+        let ids = Set(try reader.fetchThreads().map(\.threadId))
+        #expect(ids == ["recent-idle", "old-running", "old-approval", "old-plan", "old-unknown",
+                        "grandparent", "mid", "leaf", "sub-parent", "sub-child", "bg"])
+
+        // The snoozed ancestor still closes its running descendant.
+        let summaries = try reader.fetchThreads().map {
+            StateDeriver.deriveSummary(from: $0, now: now, existingSummary: nil, hadReadGap: false)
+        }
+        #expect(!StateDeriver.openThreads(summaries).contains { $0.threadId == "leaf" })
+
+        let everything = T3Database(databasePath: fixture.path)
+        defer { everything.close() }
+        #expect(try everything.fetchThreads().count == 15)
+    }
+
+    @Test("The window also applies without the subagents table or background roster, and through a parent cycle")
+    func recentWindowOnMinimalSchema() throws {
+        let fixture = try StateV2Fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.directory) }
+        try fixture.seedWorkingChild()
+        try fixture.execute("""
+        INSERT INTO orchestration_v2_projection_threads (thread_id, title, payload_json) VALUES
+          ('idle', 'Idle', '{}'), ('kid', 'Kid', '\(Self.lineage("idle"))'),
+          ('loop-a', 'Loop A', '\(Self.lineage("loop-b"))'), ('loop-b', 'Loop B', '\(Self.lineage("loop-a"))');
+        INSERT INTO orchestration_v2_projection_provider_threads VALUES ('provider-loop', 'loop-a', 'session', 'active');
+        INSERT INTO orchestration_v2_projection_provider_turns
+          VALUES ('turn-loop', 'loop-a', 'provider-loop', 1, 'running', '2026-10-23T10:00:00Z', NULL);
+        UPDATE orchestration_v2_projection_threads SET payload_json = '\(Self.lineage("parent"))' WHERE thread_id = 'parent:child';
+        """)
+        let now = try Date("2026-10-30T12:00:00Z", strategy: .iso8601)
+        let reader = T3Database(databasePath: fixture.path, recentWindow: 24 * 60 * 60, now: { now })
+        defer { reader.close() }
+        // A parent cycle terminates and keeps both members.
+        #expect(Set(try reader.fetchThreads().map(\.threadId)) == ["parent", "parent:child", "loop-a", "loop-b"])
+    }
+
+    @Test("A CLI fresh read sees a change before the next timer poll; stopped or stopping never hangs")
+    @MainActor func refreshThreadsReadsNow() async throws {
+        let fixture = try StateV2Fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.directory) }
+        let store = ThreadStore(database: T3Database(databasePath: fixture.path),
+            powerAssertion: PowerAssertionController(operations: .init(create: { _ in (0, 0) }, rename: { _, _ in 0 }, release: { _ in 0 })),
+            batteryMonitor: BatteryMonitor(reader: { nil }),
+            closedLid: ClosedLidController(run: { _, _ in (0, Data("System-wide power settings:\n SleepDisabled 0\n".utf8)) }),
+            releaseSleep: ReleaseSleepController(operations: FakeReleaseSleep.inert))
+        await store.refreshThreads()
+        #expect(!store.health.isHealthy)
+
+        store.pollInterval = 60
+        store.start()
+        defer { store.stop() }
+        // start() already has a read in flight; the fresh read is the one after it.
+        await store.refreshThreads()
+        #expect(store.health.isHealthy && store.threads.isEmpty)
+        try fixture.execute("INSERT INTO orchestration_v2_projection_threads (thread_id, title) VALUES ('new', 'New');")
+        async let first: Void = store.refreshThreads()
+        async let second: Void = store.refreshThreads()
+        _ = await (first, second)
+        #expect(store.threads.map(\.threadId) == ["new"])
+
+        let pending = Task { await store.refreshThreads() }
+        await Task.yield()
+        store.stop()
+        await pending.value
+    }
+}
