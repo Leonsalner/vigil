@@ -37,6 +37,17 @@ public final class T3Database: @unchecked Sendable {
     public private(set) var databasePath: String
     private let userdataDirectory: String?
     private var db: OpaquePointer?
+    private var openedFile: FileID?
+    /// The last successful read on this connection, reused while `data_version` is unchanged.
+    private var lastRead: (records: [RawThreadRecord], dataVersion: Int64, at: Date)?
+    /// Re-query this often regardless, so threads age out of the recent window.
+    static let maxReuseAge: TimeInterval = 5 * 60
+    private(set) var queryCount = 0
+
+    private struct FileID: Equatable {
+        let device: dev_t
+        let inode: ino_t
+    }
 
     private static let queryPrefix = """
     WITH turn_bounds AS (
@@ -300,6 +311,7 @@ public final class T3Database: @unchecked Sendable {
     }
 
     public func close() {
+        lastRead = nil
         if let db = db {
             sqlite3_close_v2(db)
             self.db = nil
@@ -314,12 +326,16 @@ public final class T3Database: @unchecked Sendable {
                 databasePath = selected
             }
         }
-        guard FileManager.default.fileExists(atPath: databasePath) else {
+        var info = stat()
+        guard stat(databasePath, &info) == 0 else {
             close()
             throw T3DatabaseError.databaseNotFound(path: databasePath)
         }
+        // An open connection keeps reading a replaced file, whose data_version never changes.
+        let file = FileID(device: info.st_dev, inode: info.st_ino)
         if db != nil {
-            return
+            if file == openedFile { return }
+            close()
         }
 
         // URI open with mode=ro and readonly_shm=1
@@ -359,6 +375,22 @@ public final class T3Database: @unchecked Sendable {
         }
 
         self.db = validDb
+        openedFile = file
+    }
+
+    /// Changes whenever another connection has committed since this one last asked.
+    private func dataVersion(in db: OpaquePointer) throws -> Int64 {
+        var stmt: OpaquePointer?
+        let result = sqlite3_prepare_v2(db, "PRAGMA data_version;", -1, &stmt, nil)
+        defer { sqlite3_finalize(stmt) }
+        guard result == SQLITE_OK else {
+            throw T3DatabaseError.prepareFailed(code: result, message: String(cString: sqlite3_errmsg(db)))
+        }
+        let step = sqlite3_step(stmt)
+        guard step == SQLITE_ROW else {
+            throw T3DatabaseError.stepFailed(code: step, message: String(cString: sqlite3_errmsg(db)))
+        }
+        return sqlite3_column_int64(stmt, 0)
     }
 
     private func runtimeSchemaIsAvailable(in db: OpaquePointer) throws -> Bool {
@@ -470,6 +502,15 @@ public final class T3Database: @unchecked Sendable {
                 throw T3DatabaseError.openFailed(code: -1, message: "Connection handle is nil")
             }
 
+            // Read before the query, so a commit during it is picked up next time.
+            let version = try dataVersion(in: db)
+            let readAt = now()
+            if let lastRead, lastRead.dataVersion == version,
+               (0..<Self.maxReuseAge).contains(readAt.timeIntervalSince(lastRead.at)) {
+                return lastRead.records
+            }
+
+            queryCount += 1
             let validStmt = try prepareThreadQuery(in: db)
 
             defer {
@@ -622,6 +663,7 @@ public final class T3Database: @unchecked Sendable {
                 }
             }
 
+            lastRead = (records, version, readAt)
             return records
         } catch {
             close()

@@ -151,21 +151,11 @@ public struct PanelView: View {
                 headlineKeyboardFocused = false
                 headlineFocused = false
                 detailSelection = nil
-                usageStore.clearResetResults()
-            }
-        }
-        // The thread list reopens collapsed, with no animation while hidden.
-        .onChange(of: presentation.closeCount) {
-            var transaction = Transaction()
-            transaction.disablesAnimations = true
-            withTransaction(transaction) {
-                showsThreads = false
-                expandedGroups = []
-                presentation.showsCustomHold = false
             }
         }
         // A needs-you notification click: show the list and expand that row if it has agents.
-        .onChange(of: presentation.focusGroupID) { _, id in
+        // `initial`: the click sets this before the panel view exists.
+        .onChange(of: presentation.focusGroupID, initial: true) { _, id in
             guard let id else { return }
             showsThreads = true
             if attentionGroups.first(where: { $0.id == id })?.children.isEmpty == false { expandedGroups.insert(id) }

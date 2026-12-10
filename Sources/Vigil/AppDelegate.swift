@@ -34,7 +34,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusMenuSession: StatusMenuSession?
     private var signalSources: [DispatchSourceSignal] = []
     private var lifecycle = PopoverLifecycle()
-    private let presentation = PanelPresentation()
+    let presentation = PanelPresentation()
+    /// Builds the panel view, which lives in the popover only while it is open.
+    var makePanel: (() -> PanelView)?
     private var mouseDownMonitor: Any?
     /// Installed only while the panel is shown: mouse-downs in other apps or on the desktop.
     private var outsideClickMonitor: Any?
@@ -188,26 +190,43 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         let pop = NSPopover()
         pop.behavior = .transient
         pop.delegate = self
+        Self.hideArrow(of: pop)
         // The panel sizes itself: 380 pt wide, as tall as its content up to the screen cap,
         // which is recomputed for the status button's screen on every open.
         updateHeightCap()
-        let host = NSHostingController(rootView: PanelView(
-            store: store, usageStore: usageStore, claudeUsageStore: claudeUsageStore, settings: settings,
-            presentation: presentation,
-            onSizeChange: { [weak pop] size, animated in
-                if let pop { PanelMotion.resize(pop, to: size, animated: animated) }
-            },
-            openSettings: { [weak self] in self?.showSettings() },
-            openAccountsSettings: { [weak self] in self?.showSettings(pane: .accounts) }
-        ))
-        host.sizingOptions = []
-        pop.contentViewController = host
+        makePanel = { [weak self, weak pop, store, usageStore, claudeUsageStore, settings = settings!, presentation] in
+            PanelView(
+                store: store, usageStore: usageStore, claudeUsageStore: claudeUsageStore, settings: settings,
+                presentation: presentation,
+                onSizeChange: { size, animated in
+                    if let pop { PanelMotion.resize(pop, to: size, animated: animated) }
+                },
+                openSettings: { self?.showSettings() },
+                openAccountsSettings: { self?.showSettings(pane: .accounts) }
+            )
+        }
         self.popover = pop
         store.showsRelativeTimes = { [weak self] in
             guard let self else { return false }
             return self.popover.isShown || self.settingsWindow?.window?.isVisible == true
         }
         PopoverFrameLog.install { [weak pop] in pop?.contentViewController?.view.window }
+    }
+
+    /// Private AppKit property; if a macOS update drops it, the arrow just comes back.
+    static func hideArrow(of popover: NSPopover) {
+        guard popover.responds(to: NSSelectorFromString("setShouldHideAnchor:")) else { return }
+        popover.setValue(true, forKey: "shouldHideAnchor")
+    }
+
+    /// A fresh panel, laid out at once so the popover has its size before it appears.
+    func installPanel() {
+        guard let makePanel else { return }
+        let host = NSHostingController(rootView: makePanel())
+        host.sizingOptions = []
+        popover.contentViewController = host
+        host.view.frame.size = NSSize(width: PanelView.width, height: presentation.maxHeight)
+        host.view.layoutSubtreeIfNeeded()
     }
 
     private func updateHeightCap() {
@@ -386,6 +405,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         presentation.openedByShortcut = viaShortcut
         clearPanelFirstResponder()
         updateHeightCap()
+        installPanel()
         popover.animates = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         NSApp.activate(ignoringOtherApps: true)
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
@@ -547,6 +567,7 @@ extension AppDelegate: NSPopoverDelegate {
         presentation.openedByShortcut = false
         clearPanelFirstResponder()
         presentation.isShown = false
+        usageStore.clearResetResults()
         let press = NSEvent.pressedMouseButtons & 1 != 0 ? Self.leftPress() : nil
         lifecycle.didClose(press: press)
         removeOutsideClickMonitor()
@@ -554,8 +575,10 @@ extension AppDelegate: NSPopoverDelegate {
     }
 
     public func popoverDidClose(_ notification: Notification) {
-        presentation.closeCount += 1
-        render(menuBarPresenter.presentation)
+        presentation.showsCustomHold = false
+        // Dropped while closed, so store publishes re-render nothing.
+        popover.contentViewController = nil
+        if let menuBarPresenter { render(menuBarPresenter.presentation) }
         let reopen = lifecycle.didFinishClose()
         let focusGroup = pendingFocusGroup
         pendingFocusGroup = nil

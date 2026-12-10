@@ -187,8 +187,8 @@ public struct PopoverLifecycle: Equatable, Sendable {
     }
 }
 
-/// Per-presentation values the AppKit host feeds into the one long-lived panel view, so each
-/// open can use the current screen without recreating the host or resetting panel state.
+/// Per-presentation values the AppKit host feeds into the panel view. It outlives the view,
+/// which is rebuilt on every open.
 @MainActor
 public final class PanelPresentation: ObservableObject {
     /// The approved gap kept between the panel and the screen's visible edge.
@@ -200,8 +200,6 @@ public final class PanelPresentation: ObservableObject {
     @Published public var maxHeight: CGFloat
     /// True from `popoverDidShow` to `popoverWillClose`: real value changes may animate only then.
     @Published public var isShown = false
-    /// Bumped by `popoverDidClose` so the panel can reset its disclosures while hidden.
-    @Published public var closeCount = 0
     @Published public var headlineFocusRequest = 0
     /// The current opening's source; unlike view-local state, reset before every show.
     @Published public var openedByShortcut = false
