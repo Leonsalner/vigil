@@ -26,12 +26,15 @@ public final class QuotaHistory {
     private let fileURL: URL
     private let now: @Sendable () -> Date
     private var entries: [QuotaKey: Entry] = [:]
+    private let writeInterval: TimeInterval
+    private var pendingWrite: Task<Void, Never>?
     /// LH1: long history, fed every accepted usable reading with this type's segmentation.
     let usage: UsageHistory?
     /// LF1: learned forecasts over `usage`, refreshed after each accepted batch.
     let forecaster: QuotaForecaster?
 
-    init(fileURL: URL, now: @escaping @Sendable () -> Date = Date.init, usage: UsageHistory? = nil, forecaster: QuotaForecaster? = nil) {
+    init(fileURL: URL, now: @escaping @Sendable () -> Date = Date.init, usage: UsageHistory? = nil, forecaster: QuotaForecaster? = nil, writeInterval: TimeInterval = 0) {
+        self.writeInterval = writeInterval
         self.fileURL = fileURL
         self.now = now
         self.usage = usage
@@ -64,8 +67,7 @@ public final class QuotaHistory {
     func record(_ window: UsageWindow, for key: QuotaKey) {
         prune(at: now())
         append(window, for: key)
-        persist()
-        usage?.commit()
+        scheduleWrite()
         forecaster?.update()
     }
 
@@ -78,8 +80,7 @@ public final class QuotaHistory {
         for window in [snapshot.fiveHour, snapshot.weekly].compactMap({ $0 }) where window.observedAt == snapshot.receivedAt {
             append(window, for: QuotaKey(provider: "codex", slot: slot.rawValue, durationMinutes: window.durationMinutes))
         }
-        persist()
-        usage?.commit()
+        if replacingIdentity { flush() } else { scheduleWrite() }
         forecaster?.update()
     }
 
@@ -106,8 +107,7 @@ public final class QuotaHistory {
                 }
             }
         }
-        persist()
-        usage?.commit()
+        if replacingIdentity { flush() } else { scheduleWrite() }
         forecaster?.update()
     }
 
@@ -116,24 +116,21 @@ public final class QuotaHistory {
         for bucket in reading.buckets {
             if let window = bucket.window, window.observedAt == reading.receivedAt { append(window, for: bucket.key) }
         }
-        persist()
-        usage?.commit()
+        scheduleWrite()
         forecaster?.update()
     }
 
     func clearAntigravity() {
         clear(provider: "antigravity", slot: "antigravity")
         usage?.clear(provider: "antigravity", slot: "antigravity")
-        usage?.commit()
-        persist()
+        flush()
         forecaster?.clear(provider: "antigravity", slot: "antigravity")
     }
 
     func clearDevin() {
         clear(provider: "devin", slot: "devin")
         usage?.clear(provider: "devin", slot: "devin")
-        usage?.commit()
-        persist()
+        flush()
         forecaster?.clear(provider: "devin", slot: "devin")
     }
 
@@ -225,6 +222,23 @@ public final class QuotaHistory {
             }
             entries[key] = entry
         }
+    }
+
+    private func scheduleWrite() {
+        usage?.prepare()
+        guard writeInterval > 0 else { flush(); return }
+        guard pendingWrite == nil else { return }
+        pendingWrite = Task { [weak self, writeInterval] in
+            do { try await Task.sleep(for: .seconds(writeInterval)) } catch { return }
+            self?.flush()
+        }
+    }
+
+    func flush() {
+        pendingWrite?.cancel()
+        pendingWrite = nil
+        persist()
+        usage?.commit()
     }
 
     private func persist() {

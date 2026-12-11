@@ -156,7 +156,9 @@ public final class UsageHistory {
     /// Follows the system zone, so readings after travel record the new local offset.
     let timeZone: TimeZone
     /// Off stops collecting; nothing is deleted.
-    public var isEnabled = true
+    public var isEnabled = true {
+        didSet { if !isEnabled && oldValue { commit() } }
+    }
     private var raw: [QuotaKey: [Observation]] = [:]
     private var stored: [QuotaKey: [Bin]] = [:]
     private var daily: [QuotaKey: [UsageDailyRow]] = [:]
@@ -240,10 +242,14 @@ public final class UsageHistory {
         changed.insert(key)
     }
 
-    /// Folds completed days once a day, prunes, and writes whichever file changed.
-    func commit() {
+    func prepare() {
         if isEnabled { foldDays() }
         prune()
+    }
+
+    /// Folds completed days once a day, prunes, and writes whichever file changed.
+    func commit() {
+        prepare()
         if rawDirty { rawDirty = !Self.write(raw, to: rawURL) }
         if storedDirty { storedDirty = !Self.write(stored, to: summaryURL) }
         if dailyDirty { dailyDirty = !Self.write(daily, to: dailyURL) }

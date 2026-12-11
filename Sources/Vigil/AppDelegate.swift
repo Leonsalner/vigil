@@ -61,7 +61,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     public override init() {
         self.store = ThreadStore()
         let usage = UsageHistory(directory: UsageHistory.defaultDirectory)
-        let history = QuotaHistory(fileURL: QuotaHistory.defaultURL, usage: usage, forecaster: QuotaForecaster(usage: usage))
+        let history = QuotaHistory(fileURL: QuotaHistory.defaultURL, usage: usage, forecaster: QuotaForecaster(usage: usage), writeInterval: 300)
         let lastUsage = LastUsageCache(fileURL: LastUsageCache.defaultURL)
         self.usageStore = CodexUsageStore(history: history, lastUsage: lastUsage)
         self.claudeUsageStore = ClaudeUsageStore(history: history, lastUsage: lastUsage)
@@ -340,6 +340,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
                 self?.claude2UsageStore.stopForTermination()
                 self?.antigravityUsageStore.stopForTermination()
                 self?.devinUsageStore.stopForTermination()
+                self?.flushHistories()
                 Darwin.exit(128 + signalNumber)
             }
             source.resume()
@@ -501,6 +502,15 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         settingsWindow?.show()
     }
 
+    func flushHistories() {
+        var histories: [QuotaHistory] = []
+        for history in [usageStore.history, claudeUsageStore.history, claude2UsageStore.history, antigravityUsageStore.history, devinUsageStore.history].compactMap({ $0 })
+        where !histories.contains(where: { $0 === history }) {
+            histories.append(history)
+            history.flush()
+        }
+    }
+
     /// Restores normal sleep before quitting.
     public func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         CrashRelaunch.shared.stopForTermination()
@@ -530,6 +540,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         claude2UsageStore.stopForTermination()
         antigravityUsageStore.stopForTermination()
         devinUsageStore.stopForTermination()
+        flushHistories()
     }
 }
 
