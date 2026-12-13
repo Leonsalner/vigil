@@ -1,6 +1,14 @@
 import SwiftUI
 import AppKit
 
+/// Keep the headline age, awake menu and power status live without rebuilding Usage.
+private struct TimedStatus<Content: View>: View {
+    let clock: RelativeTimeClock
+    @ViewBuilder let content: (Date) -> Content
+
+    var body: some View { content(clock.now) }
+}
+
 /// The popover panel (1.0b): "Vigil" + gear, the thread-status headline with its collapsed
 /// thread list and the awake line, then one divider above the stacked usage accounts. No footer.
 public struct PanelView: View {
@@ -69,12 +77,15 @@ public struct PanelView: View {
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        let groups = attentionGroups
+        let counts = AttentionCounts(groups: groups)
+        let kind = headline(counts, now: Date()).kind
+        return VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 0) {
                 headerView
-                headlineBlock
-                if !attentionGroups.isEmpty {
-                    threadReveal
+                headlineBlock(counts, kind: kind, canExpand: !groups.isEmpty)
+                if !groups.isEmpty {
+                    threadReveal(groups)
                 }
                 Divider().padding(.top, 2)
             }
@@ -87,7 +98,7 @@ public struct PanelView: View {
                     modelLimits: modelLimits,
                     nicknames: settings.nicknames,
                     claude2Folder: settings.claude2Folder,
-                    gettingStarted: headline.kind == .gettingStarted,
+                    gettingStarted: kind == .gettingStarted,
                     allAccountsOff: settings.allAccountsOff,
                     openSettings: openAccountsSettings,
                     showsHighestUsed: settings.menuBarLimits.keys.contains(MenuBarLimit(.claude, .highest)),
@@ -135,10 +146,11 @@ public struct PanelView: View {
         .escapeCloses($detailSelection, when: detailSelection != nil)
         .background(reduceTransparency ? Color(nsColor: .windowBackgroundColor) : Color.clear)
         .environment(\.panelValueMotion, presentation.isShown && !reduceMotion)
+        .environment(store.relativeTime)
         .onChange(of: presentation.headlineFocusRequest) {
             guard presentation.isShown, presentation.openedByShortcut else { return }
             headlineFocused = true
-            headlineKeyboardFocused = !attentionGroups.isEmpty
+            headlineKeyboardFocused = !groups.isEmpty
         }
         .onChange(of: presentation.openedByShortcut) { _, shortcut in
             if !shortcut {
@@ -158,11 +170,11 @@ public struct PanelView: View {
         .onChange(of: presentation.focusGroupID, initial: true) { _, id in
             guard let id else { return }
             showsThreads = true
-            if attentionGroups.first(where: { $0.id == id })?.children.isEmpty == false { expandedGroups.insert(id) }
+            if groups.first(where: { $0.id == id })?.children.isEmpty == false { expandedGroups.insert(id) }
             presentation.focusGroupID = nil
         }
         // With nothing left to list, the disclosure closes so it never reopens stale.
-        .onChange(of: attentionGroups.isEmpty) { _, empty in
+        .onChange(of: groups.isEmpty) { _, empty in
             if empty { showsThreads = false }
         }
     }
@@ -223,33 +235,37 @@ public struct PanelView: View {
         ThreadGroups.attention(store.threads)
     }
 
-    private var headline: PanelHeadline {
+    private func headline(_ counts: AttentionCounts, now: Date) -> PanelHeadline {
         PanelHeadline.make(
-            threads: store.threads,
+            counts: counts,
             health: store.health,
             readProblem: store.readProblem,
             // All accounts off is a choice, not a missing setup, so it never reads as "Getting started".
             hasUsageSource: settings.allAccountsOff
                 || UsageRefresh.hasVisibleSource(codex: usageStore, claude: [claudeUsageStore, settings.claude2Store], antigravity: settings.antigravityStore,
-                                                 devin: settings.devinStore)
+                                                 devin: settings.devinStore),
+            now: now
         )
     }
 
-    private var headlineBlock: some View {
-        let headline = headline
-        return VStack(alignment: .leading, spacing: 0) {
-            headlineButton(headline)
-            if headline.kind == .notFound {
+    private func headlineBlock(_ counts: AttentionCounts, kind: PanelHeadline.Kind, canExpand: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            TimedStatus(clock: store.relativeTime) { now in
+                headlineButton(headline(counts, now: now), canExpand: canExpand)
+            }
+            if kind == .notFound {
                 PanelActionButton(title: "Check Again") { store.pollNow() }
                     .help("Look for T3’s database again")
                     .accessibilityLabel("Check again for T3")
                     .padding(.leading, Self.textLeading - 4)
             }
-            if headline.kind == .gettingStarted {
+            if kind == .gettingStarted {
                 gettingStartedChecklist
             }
-            awakeMenu
-                .padding(.top, Self.awakeGap)
+            TimedStatus(clock: store.relativeTime) { now in
+                awakeMenu(now: now)
+            }
+            .padding(.top, Self.awakeGap)
             // Always mounted so its reveal moves the panel edge; hidden, it takes no keys or focus.
             CustomHoldRow(
                 panelShown: presentation.isShown && presentation.showsCustomHold,
@@ -263,13 +279,7 @@ public struct PanelView: View {
             .modifier(PanelRowReveal(progress: presentation.showsCustomHold ? 1 : 0))
             .disabled(!presentation.showsCustomHold)
             .accessibilityHidden(!presentation.showsCustomHold)
-            if store.closedLid.state.needsAttention, let line = store.closedLid.state.displayLine {
-                Text(line)
-                    .font(.caption)
-                    .foregroundStyle(store.closedLid.state.needsAttention ? Color.orange : Color.secondary)
-                    .padding(.leading, Self.textLeading)
-            }
-            ClosedLidRestoreLine(controller: store.closedLid)
+            ClosedLidLines(controller: store.closedLid)
                 .padding(.leading, Self.textLeading)
             AgentSleepRow(store: store, releaseSleep: store.releaseSleep)
                 .padding(.leading, Self.textLeading)
@@ -285,8 +295,8 @@ public struct PanelView: View {
     static var textLeading: CGFloat { iconColumn + iconGap }
 
     @ViewBuilder
-    private func headlineButton(_ headline: PanelHeadline) -> some View {
-        if attentionGroups.isEmpty {
+    private func headlineButton(_ headline: PanelHeadline, canExpand: Bool) -> some View {
+        if !canExpand {
             // Nothing to disclose: static text, not a dimmed disabled button.
             headlineLabel(headline, canExpand: false)
                 .accessibilityElement(children: .ignore)
@@ -380,13 +390,13 @@ public struct PanelView: View {
 
     /// The text-only awake line: the right-now keep-awake menu (1.0c). It only sets the 1.0a
     /// hold; nothing chosen here is persisted.
-    private var awakeMenu: some View {
+    private func awakeMenu(now: Date) -> some View {
         let failed = store.powerAssertion.failure != nil
         let text = AwakeLine.text(
             decision: store.keepAwakeDecision,
             failed: failed,
-            now: Date(), hold: store.hold,
-            staleWork: KeepAwakePolicy.hasStaleWork(threads: store.threads, now: Date())
+            now: now, hold: store.hold,
+            staleWork: KeepAwakePolicy.hasStaleWork(threads: store.threads, now: now)
         )
         let hint = AwakeLine.hint(releaseSleep: settings.closedLidProtection && settings.sleepOnLidClosedRelease,
                                   afterWorkSleep: settings.sleepWhenAgentsFinish)
@@ -454,8 +464,8 @@ public struct PanelView: View {
 
     /// The thread list at its natural height, clipped to 0 while collapsed so the disclosure
     /// animates one height (and the panel edge with it) rather than inserting rows.
-    private var threadReveal: some View {
-        threadList
+    private func threadReveal(_ groups: [ThreadGroup]) -> some View {
+        threadList(groups)
             .modifier(PanelRowReveal(progress: showsThreads ? 1 : 0, fades: false))
             .accessibilityHidden(!showsThreads)
             .allowsHitTesting(showsThreads)
@@ -463,14 +473,14 @@ public struct PanelView: View {
             .disabled(!showsThreads)
     }
 
-    private var threadList: some View {
-        let groups = attentionGroups
+    private func threadList(_ groups: [ThreadGroup]) -> some View {
+        let clock = showsThreads ? store.relativeTime : nil
         // Every row keeps the chevron's width when any row has one, so ages line up.
         let reservesChevron = groups.contains { !$0.children.isEmpty }
         let rows = VStack(spacing: 0) {
             ForEach(groups) { group in
                 if group.children.isEmpty {
-                    ThreadRowView(row: group, reservesChevron: reservesChevron)
+                    ThreadRowView(row: group, reservesChevron: reservesChevron, clock: clock)
                 } else {
                     let expanded = expandedGroups.contains(group.id)
                     Button {
@@ -478,7 +488,7 @@ public struct PanelView: View {
                             if expanded { expandedGroups.remove(group.id) } else { expandedGroups.insert(group.id) }
                         }
                     } label: {
-                        ThreadRowView(row: group, expanded: expanded)
+                        ThreadRowView(row: group, expanded: expanded, clock: clock)
                             .contentShape(Rectangle())
                     }
                     // The row draws its own panel insets; the highlight sits 10pt in from each edge,
@@ -487,7 +497,9 @@ public struct PanelView: View {
                     .accessibilityHint("Shows its agents")
                     // Always mounted so expanding rolls the rows (and the panel edge) like the list.
                     VStack(spacing: 0) {
-                        ForEach(group.children) { ThreadRowView(row: $0, isChild: true, reservesChevron: reservesChevron) }
+                        ForEach(group.children) {
+                            ThreadRowView(row: $0, isChild: true, reservesChevron: reservesChevron, clock: expanded ? clock : nil)
+                        }
                     }
                     .modifier(PanelRowReveal(progress: expanded ? 1 : 0))
                     .accessibilityHidden(!expanded)
@@ -553,7 +565,11 @@ struct PanelHeadline: Equatable {
         hasUsageSource: Bool,
         now: Date = Date()
     ) -> PanelHeadline {
-        let counts = AttentionCounts(threads)
+        make(counts: AttentionCounts(threads), health: health, readProblem: readProblem, hasUsageSource: hasUsageSource, now: now)
+    }
+
+    static func make(counts: AttentionCounts, health: ReadHealth, readProblem: T3ReadProblem?,
+                     hasUsageSource: Bool, now: Date) -> PanelHeadline {
         switch health {
         case .ok(let at):
             return healthy(counts, updated: "T3 updated \(age(at, now: now)) ago")
@@ -700,12 +716,15 @@ public struct ThreadRowView: View {
     let expanded: Bool?
     /// Keeps the chevron's width on rows without one, so ages align with parent rows.
     let reservesChevron: Bool
+    private let clock: RelativeTimeClock?
 
     public init(thread: ThreadSummary) {
         self.init(row: ThreadGroups.leaf(thread))
     }
 
-    init(row: ThreadGroup, isChild: Bool = false, expanded: Bool? = nil, reservesChevron: Bool = false) {
+    init(row: ThreadGroup, isChild: Bool = false, expanded: Bool? = nil, reservesChevron: Bool = false,
+         clock: RelativeTimeClock? = nil) {
+        self.clock = clock
         self.thread = row.thread
         self.row = row
         self.isChild = isChild
@@ -719,7 +738,7 @@ public struct ThreadRowView: View {
     }
 
     public var body: some View {
-        let text = ThreadRowText(row, isChild: isChild)
+        let text = ThreadRowText(row, isChild: isChild, now: clock?.now ?? Date())
         let needsYou = if case .needsYou = row.rollup { true } else { false }
         HStack(alignment: .firstTextBaseline, spacing: PanelView.iconGap) {
             Image(systemName: text.symbol)
@@ -845,11 +864,16 @@ struct ThreadRowText: Equatable {
     }
 }
 
-/// Shown until a readback finds sleep back on; observes the controller, which the store does not republish.
-private struct ClosedLidRestoreLine: View {
+/// Observe both warnings directly; the store does not republish controller changes.
+private struct ClosedLidLines: View {
     @ObservedObject var controller: ClosedLidController
 
     var body: some View {
+        if controller.state.needsAttention, let line = controller.state.displayLine {
+            Text(line)
+                .font(.caption)
+                .foregroundStyle(Color.orange)
+        }
         if controller.restoreFailed {
             Text(ClosedLidController.restoreFailedLine)
                 .font(.caption)

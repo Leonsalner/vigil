@@ -1050,7 +1050,7 @@ private struct MenuBarSettingsPreview: View {
     settings: SettingsStore, threads: ThreadStore, codex: CodexUsageStore, claude: ClaudeUsageStore
 ) -> MenuBarPresentation {
     MenuBarReadoutFormatter.resolve(MenuBarInputAdapter.input(
-        threads: threads, codex: codex, claude: claude, settings: settings, now: Date()
+        threads: threads, codex: codex, claude: claude, settings: settings, now: threads.relativeTime.now
     ))
 }
 

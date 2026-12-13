@@ -509,8 +509,12 @@ public struct AttentionCounts: Equatable, Sendable {
 
     /// Counts top-level groups (B50): a parent waiting on its agents counts as working.
     public init(_ summaries: [ThreadSummary]) {
+        self.init(groups: ThreadGroups.attention(summaries))
+    }
+
+    init(groups: [ThreadGroup]) {
         var working = 0, waiting = 0, unknown = 0
-        for group in ThreadGroups.attention(summaries) {
+        for group in groups {
             switch group.rollup {
             case .working, .waitingOnAgents: working += 1
             case .needsYou: waiting += 1

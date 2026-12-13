@@ -476,10 +476,17 @@ extension UsageStatusLine where Action == EmptyView {
 /// Re-evaluates its content every second, so a control gated by the 15 s per-account cooldown
 /// enables at the boundary instead of waiting for a store change or the 30 s value tick.
 struct CooldownAware<Content: View>: View {
+    @Environment(RelativeTimeClock.self) private var clock: RelativeTimeClock?
     @ViewBuilder let content: () -> Content
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 1)) { _ in content() }
+        if let clock {
+            // Share the panel's update pass instead of scheduling a second layout each second.
+            let _ = clock.now
+            content()
+        } else {
+            TimelineView(.periodic(from: .now, by: 1)) { _ in content() }
+        }
     }
 }
 

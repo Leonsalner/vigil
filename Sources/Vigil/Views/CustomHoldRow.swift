@@ -55,6 +55,7 @@ struct HoldEntry: View {
 struct CustomHoldRow: View {
     /// True while the row shows in an on-screen panel; the field takes focus once it is.
     let panelShown: Bool
+    @Environment(RelativeTimeClock.self) private var clock: RelativeTimeClock?
     let now: () -> Date
     let start: (KeepAwakeHold) -> Void
     let cancel: () -> Void
@@ -76,9 +77,10 @@ struct CustomHoldRow: View {
     }
 
     var body: some View {
-        let hold = HoldEntry.choice(until: until, text: text, time: time)?.hold(now: now())
+        let date = panelShown ? clock?.now ?? now() : now()
+        let hold = HoldEntry.choice(until: until, text: text, time: time)?.hold(now: date)
         let typed = until || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let hint: String = if case .until(let end) = hold { HoldMinutes.untilText(end, now: now()) } else { "1 to 1440 minutes" }
+        let hint: String = if case .until(let end) = hold { HoldMinutes.untilText(end, now: date) } else { "1 to 1440 minutes" }
         VStack(alignment: .leading, spacing: 6) {
             Text("Keep awake")
                 .foregroundStyle(.secondary)

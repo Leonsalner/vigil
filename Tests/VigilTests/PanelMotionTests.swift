@@ -7,6 +7,31 @@ import Testing
 @Suite("Panel motion gating")
 struct PanelMotionTests {
     @MainActor
+    @Test("Refresh eligibility updates on the shared clock without a store change")
+    func cooldownClock() async throws {
+        let clockStore = ThreadStore(database: T3Database(databasePath: "/dev/null/panel-clock"),
+                                     batteryMonitor: BatteryMonitor(reader: { nil }))
+        var eligible = false
+        let host = NSHostingView(rootView: CooldownAware {
+            Color.clear.frame(width: eligible ? 80 : 40, height: 20)
+        }.environment(clockStore.relativeTime))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 100, height: 40),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = host
+        defer { window.contentView = nil }
+        window.layoutIfNeeded()
+        #expect(host.fittingSize.width == 40)
+        eligible = true
+        clockStore.relativeTimeTick()
+        // Observation schedules the view update for the next run-loop pass.
+        for _ in 0..<20 where host.fittingSize.width == 40 {
+            try await Task.sleep(for: .milliseconds(10))
+            window.layoutIfNeeded()
+        }
+        #expect(host.fittingSize.width == 80)
+    }
+
+    @MainActor
     @Test("Sleep row reveal reserves only its visible height and keeps following rows outside it")
     func rowRevealHeight() {
         for height: CGFloat in [14, 28, 120, 600, 1200] {

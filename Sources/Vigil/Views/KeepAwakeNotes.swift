@@ -2,8 +2,7 @@ import SwiftUI
 
 /// 1.1 phase 2: an agent's pending sleep request, with Cancel, near the awake line.
 struct AgentSleepRow: View {
-    /// Observed for its once-a-second tick, which moves the countdown.
-    @ObservedObject var store: ThreadStore
+    let store: ThreadStore
     @ObservedObject var releaseSleep: ReleaseSleepController
 
     /// "Sleep requested by agent · Fix tests · 0:12" or "Sleep when Fix tests finishes".
@@ -37,7 +36,9 @@ struct AgentSleepRow: View {
     }
 
     var body: some View {
-        let text = Self.text(releaseSleep.agent.phase, now: Date())
+        let phase = releaseSleep.agent.phase
+        let now = if case .counting = phase { store.relativeTime.now } else { Date() }
+        let text = Self.text(phase, now: now)
         // Always mounted so the reveal moves the panel edge both ways; the last line rolls up.
         // Cancel is an inline link at the end of the text, so it flows with a wrapped line.
         Text(Self.line(text ?? lastText ?? ""))
@@ -102,7 +103,8 @@ struct KeepAwakeNotes: View {
     var body: some View {
         let lines = Self.lines(ended: store.endedTimedHold, decision: store.keepAwakeDecision, blockers: blockers,
                                sleepFailure: releaseSleep.lastFailure,
-                               overdueBackground: store.threads.contains(where: \.hasOverdueBackgroundCommand), now: Date())
+                               overdueBackground: store.threads.contains(where: \.hasOverdueBackgroundCommand),
+                               now: store.endedTimedHold == nil ? Date() : store.relativeTime.now)
         VStack(alignment: .leading, spacing: 0) {
             ForEach(lines, id: \.id) { line in
                 Group {

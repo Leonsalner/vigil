@@ -1,5 +1,6 @@
 import Combine
 import Foundation
+import Observation
 import Testing
 @testable import Vigil
 
@@ -88,22 +89,26 @@ struct PollCostTests {
         subscription.cancel()
     }
 
-    @Test("The 1 Hz relative-time tick republishes only while a view shows relative times")
-    @MainActor func relativeTimeTickGated() {
+    @Test("Visible time labels tick without invalidating the entire thread store")
+    @MainActor func relativeTimeTickGated() async {
         let store = ThreadStore(database: T3Database(databasePath: "/dev/null/vigil-poll-cost"),
                                 batteryMonitor: BatteryMonitor(reader: { nil }))
-        var shown = false
-        store.showsRelativeTimes = { shown }
         var published = 0
         let subscription = store.objectWillChange.sink { published += 1 }
-        store.relativeTimeTick()
+        for visible in [true, false] {
+            store.showsRelativeTimes = { visible }
+            await confirmation(expectedCount: visible ? 1 : 0) { changed in
+                _ = withObservationTracking {
+                    store.relativeTime.now
+                } onChange: {
+                    changed()
+                }
+                store.relativeTimeTick()
+            }
+        }
         #expect(published == 0)
-        shown = true
-        store.relativeTimeTick()
-        #expect(published == 1)
-        shown = false
-        store.relativeTimeTick()
-        #expect(published == 1)
+        store.hold = .untilDismissed
+        #expect(published > 0)
         subscription.cancel()
     }
 }

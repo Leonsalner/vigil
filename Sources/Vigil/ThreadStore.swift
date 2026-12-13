@@ -1,5 +1,19 @@
 import Foundation
 import Combine
+import Observation
+
+/// Only views displaying elapsed time observe this, not every ThreadStore subscriber.
+@MainActor @Observable final class RelativeTimeClock {
+    private var revision = 0
+
+    var now: Date {
+        // The timer pauses while hidden. Reopening must not show the previous tick's date.
+        _ = revision
+        return Date()
+    }
+
+    fileprivate func tick() { revision &+= 1 }
+}
 
 /// A timed hold that ended while Automatic still held the Mac awake.
 public struct EndedTimedHold: Equatable, Sendable {
@@ -168,6 +182,7 @@ public final class ThreadStore: ObservableObject {
     private var pollTimer: DispatchSourceTimer?
     private var keepAwakeTimer: DispatchSourceTimer?
     private var uiRefreshTimer: AnyCancellable?
+    let relativeTime = RelativeTimeClock()
     /// The 1 Hz relative-time tick republishes only while this is true (the panel or Settings is on screen).
     public var showsRelativeTimes: () -> Bool = { true }
 
@@ -299,7 +314,7 @@ public final class ThreadStore: ObservableObject {
 
     func relativeTimeTick() {
         guard showsRelativeTimes() else { return }
-        objectWillChange.send()
+        relativeTime.tick()
     }
 
     private func startKeepAwakeTimer() {
